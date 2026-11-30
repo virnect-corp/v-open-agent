@@ -33,7 +33,16 @@ def test_every_server_message_example_validates_and_round_trips() -> None:
         message = adapter.validate_python(example)
         assert message.model_dump(mode="json", exclude_none=True) == example
         types.add(example["type"])
-    expected = {"auth_ok", "mission", "config", "heartbeat", "alert", "notice", "frame_result"}
+    expected = {
+        "auth_ok",
+        "mission",
+        "config",
+        "heartbeat",
+        "alert",
+        "notice",
+        "frame_result",
+        "decision",
+    }
     assert expected | {"error"} <= types
 
 

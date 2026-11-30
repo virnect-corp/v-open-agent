@@ -261,7 +261,7 @@ class RiskDecision(BaseModel):
 | INV-05 | 같은 profile에 같은 입력 이벤트 시퀀스(관측, `now_mono_ns`)를 넣으면 같은 결정 시퀀스가 나온다 (JSON 직렬화 결과가 바이트 단위로 같음) |
 | INV-06 | `voa.engine`과 `voa.contracts`가 import할 수 있는 것은 표준 라이브러리 `__future__`, `dataclasses`, `typing`, `collections`, `enum`, `math`, `datetime`, `re`와 `pydantic`, 그리고 `voa.engine`/`voa.contracts` 자신뿐이다. 그 밖의 모듈(예: `time`, `random`, `os`, `pathlib`, `yaml`, `asyncio`, `socket`)은 import하지 않는다. 테스트는 이 허용 목록과 AST 상의 import를 대조한다 |
 | INV-07 | Admission이 `accepted`로 판정하지 않은 관측은 상태와 카운터를 바꾸지 않는다 |
-| INV-08 | `alert.text`는 해당 시나리오의 `warning_text`와 정확히 같고 `text_kind == "approved_template"`이다 |
+| INV-08 | `alert.text`는 해당 시나리오(또는 종합 감시)의 `warning_text`와 정확히 같고 `text_kind == "approved_template"`이다. alert는 `warning` 결정에만 있다. `alert: false` 시나리오의 `warning` 결정에는 alert가 없다(ADR-0012) |
 | INV-09 | 결정은 `state`가 바뀔 때만 나온다. 바로 앞 결정과 같은 state를 연속으로 내지 않는다 |
 | INV-10 | profile이 유효하지 않으면(`ProfileError`) 엔진은 모든 관측을 `config_error`로 거부하고 결정을 하나도 내지 않는다. 서버는 `readyz` 503을 반환한다 |
 
@@ -414,6 +414,11 @@ ReasonCode = Literal[
     "track_lost",
     "sensor_down",
     "fresh_evidence_returned",
+    # ADR-0012 종합 감시 (§4.10)
+    "synthesis_condition_met",
+    "synthesis_sustained",
+    "synthesis_condition_cleared",
+    "synthesis_input_unknown",
 ]
 ```
 `quality_blocked`와 `track_lost`는 프레임 판정 reason이다. 이 판정이 계속되어 행 2로 unknown이 되면 결정의 `reason_codes`는 `["input_stale", "quality_blocked"]`처럼 된다. `condition_absent`는 프레임 판정 reason일 뿐 결정에는 나오지 않으므로 `ReasonCode`에 넣지 않는다(evaluator 내부 Literal).
@@ -455,6 +460,8 @@ scenarios:
     blocking_flags: [occluded, frame_dropped]
     warning_text: "전방 통로에 장애물이 보입니다."
     severity: attention
+    alert: true               # 기본 true. false면 결정만 기록하고 종합 감시가 알린다 (ADR-0012)
+syntheses: []                 # 선택. 감시 상태를 묶는 종합 감시 (§4.10, ADR-0012)
 ```
 
 **검증** — `voa.engine.profile.PolicyProfile`(Pydantic)이 수행하고, 실패하면 로더가 `ProfileError(code, detail)`로 감싼다.
@@ -464,6 +471,8 @@ scenarios:
 - `warning_text`나 `degraded_notice_text`가 비어 있거나, `roi`가 BBox 규칙 위반
 - 시나리오가 1개도 없음
 - `required_models`의 key 집합이 `required_kinds`와 다름, 값이 ID 규칙 위반 (ADR-0004)
+
+- 종합 감시(ADR-0012 §6): ID가 서로 다르고 시나리오 ID와도 겹치지 않음, 참조한 시나리오가 있음, 상태 이름이 유효함, `at_least.n`이 1 이상이고 조건 수 이하, `alert: false` 시나리오는 어떤 종합 감시에서든 참조됨
 
 **모델 manifest 대조** (ADR-0004, CON-04) — `voa.config`가 수행한다(엔진은 파일을 읽지 않음). `voa.config.model_registry.load_manifests(dir)`가 `apps/server/config/models/*.yaml`을 읽고, `check_profile_models(profile, manifests) -> ProfileError | None`가 시나리오마다 다음을 확인한다. 위반은 `ProfileError("profile_invalid", detail)`이며 detail에는 시나리오 ID와 위반 항목 이름만 담는다.
 - `required_models`의 모든 모델 ID에 manifest가 있음
@@ -476,6 +485,44 @@ scenarios:
 - `camera_motion_uncompensated`는 tracker(또는 IMU를 쓰는 provider)가 보정에 실패했을 때 붙이는 flag다. 장치에 IMU가 없으면 이동 물체 시나리오는 항상 `unknown`이 된다. 이는 의도된 동작이다(T-R15).
 
 ---
+
+
+### 4.10 종합 감시 (ADR-0012)
+
+미션의 두 번째 층이다. 관측을 보지 않고 **시나리오 상태만** 보고 판정한다(`voa.engine.synthesis`).
+
+```yaml
+syntheses:
+  - id: fire_suspected
+    severity: attention
+    warning_text: "화재로 의심되는 상황입니다. 주변을 확인하세요."
+    when:
+      all_of:
+        - {scenario: fire_in_view, in: [warning]}
+        - {scenario: smoke_in_view, in: [candidate, warning]}
+    sustain_ms: 0             # >= 0. 조건이 이만큼 이어져야 warning
+```
+
+- **조건**: `{scenario, in: [상태...]}`, `all_of`, `any_of`, `at_least: {n, of}`. 3값 논리(Kleene)로 평가한다. 참조한 시나리오가 `unknown`이면 그 원소는 "모름"이고, `all_of`는 거짓이 하나라도 있으면 거짓, `any_of`는 참이 하나라도 있으면 참, `at_least`는 참 개수와 (참 + 모름) 개수로 정한다.
+- **평가 시점**: 같은 `step`/`tick` 호출 안에서 시나리오 전이를 모두 적용한 뒤 평가한다. 결정 순서는 시나리오 결정 다음에 종합 결정(profile 순서)이다. 시작 상태는 `unknown`이다.
+- **전이** (호출당 최대 1회):
+
+| 현재 | 규칙 | 다음 | reason_codes | risk_event_id |
+|---|---|---|---|---|
+| unknown 제외 | 모름 | unknown | `[synthesis_input_unknown]` | 유지(resolved면 종료) |
+| clear, resolved | 참, 지속과 근거 충족 | warning | `[synthesis_condition_met]` | 새로 발급 |
+| clear, resolved | 참, 그 외 | candidate | `[synthesis_condition_met]` | 새로 발급 |
+| unknown | 참 | candidate (바로 warning 금지, INV-03) | `[synthesis_condition_met]` | 없으면 새로 발급 |
+| candidate | 참, 지속과 근거 충족 | warning | `[synthesis_sustained]` | 유지 |
+| candidate, unknown | 거짓 | clear | `[synthesis_condition_cleared]` | 종료 |
+| warning | 거짓 | resolved | `[synthesis_condition_cleared]` | 유지 |
+| resolved | 거짓 | clear | `[episode_closed]` | 종료 |
+
+- **지속**: 규칙이 참이 된 시각부터 `sustain_ms` 이상 이어졌을 때. 참이 아니면 시각을 지운다.
+- **근거**: 참인 조건의 시나리오들의 가장 최근 `met` 프레임 관측 ID를 합친다. 근거가 없거나 하나라도 `staleness_ms`를 넘으면 warning이 되지 않는다(INV-01, INV-02). 결정의 `evidence_ids`는 candidate와 warning에서 이 값이고, 그 밖의 전이에서는 빈 리스트다.
+- **결정**: `scenario_id`는 종합 감시 ID, `source_risk_event_ids`는 참인 조건의 시나리오들의 현재 `risk_event_id`다. `warning`이면 alert를 만든다(`text = warning_text`). 시나리오 결정의 `source_risk_event_ids`는 `null`이다.
+- **알림**: `alert: false` 시나리오는 warning이 되어도 alert를 만들지 않는다. 판단 불가 안내(notice)는 시나리오 단위로만 보내고, 종합 감시가 `unknown`이 되는 것으로는 보내지 않는다. HUD 스타일은 종합 감시의 `id`와 `severity`로 고른다(§7.4).
+- `heartbeat.states`와 `DecisionEngine.states()`에는 종합 감시도 들어간다.
 
 ## 5. Fixture / 시뮬레이터 / 리플레이
 

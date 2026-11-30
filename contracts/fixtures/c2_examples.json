@@ -211,6 +211,65 @@
       "active": 3,
       "max": 3,
       "retry_after_s": 30
+    },
+    {
+      "type": "decision",
+      "decision": {
+        "schema_version": "0.1.0",
+        "session_id": "sess_01",
+        "device_id": "dev_01",
+        "policy_version": "fire_smoke@1",
+        "model_versions": {
+          "fire-detector": "0"
+        },
+        "decided_at_utc": "2026-11-30T07:00:00.300000Z",
+        "risk_event_id": "risk_fire",
+        "scenario_id": "fire_in_view",
+        "state": "warning",
+        "previous_state": "candidate",
+        "severity": "attention",
+        "evidence_ids": [
+          "obs_03"
+        ],
+        "reason_codes": [
+          "temporal_confirmation_passed"
+        ]
+      }
+    },
+    {
+      "type": "decision",
+      "decision": {
+        "schema_version": "0.1.0",
+        "session_id": "sess_01",
+        "device_id": "dev_01",
+        "policy_version": "fire_smoke@1",
+        "model_versions": {
+          "fire-detector": "0"
+        },
+        "decided_at_utc": "2026-11-30T07:00:00.300000Z",
+        "risk_event_id": "risk_syn",
+        "scenario_id": "fire_suspected",
+        "state": "warning",
+        "previous_state": "clear",
+        "severity": "attention",
+        "evidence_ids": [
+          "obs_03"
+        ],
+        "reason_codes": [
+          "synthesis_condition_met"
+        ],
+        "alert": {
+          "alert_id": "alert_01",
+          "text": "화재로 의심되는 상황입니다. 주변을 확인하세요.",
+          "text_kind": "approved_template",
+          "delivery_state": "queued",
+          "valid_until_utc": "2026-11-30T07:00:04.300000Z"
+        },
+        "source_risk_event_ids": [
+          "risk_fire",
+          "risk_smoke"
+        ]
+      }
     }
   ],
   "login_response": {

@@ -9,8 +9,9 @@ from voa.contracts.observation import Observation
 from voa.engine.admission import Admission, AdmissionStatus
 from voa.engine.evaluator import ConditionResult, ScenarioEvaluator
 from voa.engine.ports import IdFactory, UtcClock
-from voa.engine.profile import PolicyProfile, ProfileError, ScenarioProfile
+from voa.engine.profile import PolicyProfile, ProfileError, ScenarioProfile, SynthesisProfile
 from voa.engine.state_machine import ScenarioStateMachine, StateTransition
+from voa.engine.synthesis import SynthesisStateMachine, SynthesisTransition
 from voa.engine.window import FrameAssembler, ObservationWindow
 
 
@@ -53,6 +54,9 @@ class DecisionEngine:
         self._admission = Admission(session_id, device_id, profile)
         self._window: ObservationWindow | None = None
         self._runtimes: tuple[_ScenarioRuntime, ...] = ()
+        self._syntheses: tuple[SynthesisStateMachine, ...] = ()
+        # ADR-0012: each scenario's latest met frame, the evidence a synthesis cites
+        self._last_met: dict[str, tuple[str, ...]] = {}
         if isinstance(profile, PolicyProfile):
             window = ObservationWindow(profile.params)
             self._window = window
@@ -64,6 +68,9 @@ class DecisionEngine:
                     ScenarioStateMachine(scenario, profile.params, ids),
                 )
                 for scenario in profile.scenarios
+            )
+            self._syntheses = tuple(
+                SynthesisStateMachine(synthesis, ids) for synthesis in profile.syntheses
             )
 
     def step(self, obs: Observation, now_mono_ns: int) -> StepResult:
@@ -97,7 +104,10 @@ class DecisionEngine:
         return self._apply(now_mono_ns, {})
 
     def states(self) -> dict[str, RiskState]:
-        return {runtime.scenario.id: runtime.machine.state for runtime in self._runtimes}
+        """Scenarios, then syntheses (ADR-0012), in profile order."""
+        states = {runtime.scenario.id: runtime.machine.state for runtime in self._runtimes}
+        states.update({machine.synthesis.id: machine.state for machine in self._syntheses})
+        return states
 
     def get_observation(self, observation_id: str) -> Observation | None:
         if self._window is None:
@@ -142,11 +152,44 @@ class DecisionEngine:
             transition = runtime.machine.advance(
                 now_mono_ns=now_mono_ns, condition=condition, sensor_down=sensor_down
             )
+            if condition is not None and condition.verdict == "met":
+                self._last_met[runtime.scenario.id] = tuple(condition.evidence_ids)
             if transition is not None:
                 decisions.append(
                     self._decision(runtime.scenario, transition, condition, now_mono_ns)
                 )
+        # ADR-0012: syntheses see the scenario states after this call's transitions
+        if self._syntheses:
+            scenario_states = {r.scenario.id: r.machine.state for r in self._runtimes}
+            for machine in self._syntheses:
+                synthesis_transition = machine.advance(
+                    now_mono_ns=now_mono_ns,
+                    states=scenario_states,
+                    evidence_ready=lambda sources: self._evidence_fresh(sources, now_mono_ns),
+                )
+                if synthesis_transition is not None:
+                    decisions.append(
+                        self._synthesis_decision(
+                            machine.synthesis, synthesis_transition, now_mono_ns
+                        )
+                    )
         return decisions
+
+    def _evidence(self, sources: list[str] | tuple[str, ...]) -> list[str]:
+        found: list[str] = []
+        for scenario_id in sources:
+            for observation_id in self._last_met.get(scenario_id, ()):
+                if observation_id not in found:
+                    found.append(observation_id)
+        return found
+
+    def _evidence_fresh(self, sources: list[str], now_mono_ns: int) -> bool:
+        """Every source has met evidence and all of it is still fresh (INV-01, INV-02)."""
+        window = self._window
+        assert window is not None
+        if not sources or any(not self._last_met.get(s) for s in sources):
+            return False
+        return all(window.is_fresh(o, now_mono_ns=now_mono_ns) for o in self._evidence(sources))
 
     def _decision(
         self,
@@ -168,7 +211,7 @@ class DecisionEngine:
 
         decided_at = self._clock.at(now_mono_ns)
         alert: Alert | None = None
-        if transition.state == "warning":
+        if transition.state == "warning" and scenario.alert:  # alert: false = silent (ADR-0012)
             alert = Alert(
                 alert_id=self._ids.new("alert"),
                 text=scenario.warning_text,
@@ -191,4 +234,53 @@ class DecisionEngine:
             model_versions=model_versions,
             decided_at_utc=decided_at,
             alert=alert,
+        )
+
+    def _synthesis_decision(
+        self, synthesis: SynthesisProfile, transition: SynthesisTransition, now_mono_ns: int
+    ) -> RiskDecision:
+        """Same decision and alert shape as a scenario's (ADR-0012 §3, §4)."""
+        profile = self._profile
+        assert isinstance(profile, PolicyProfile)
+        window = self._window
+        assert window is not None
+        rising = transition.state in ("candidate", "warning")
+        evidence_ids = self._evidence(transition.sources) if rising else []
+        model_versions: dict[str, str] = {}
+        for observation_id in evidence_ids:
+            observation = window.get_observation(observation_id)
+            if observation is not None and observation.model is not None:
+                model_versions[observation.model.id] = observation.model.revision
+        machines = {r.scenario.id: r.machine for r in self._runtimes}
+        sources = [
+            event_id
+            for scenario_id in transition.sources
+            if (event_id := machines[scenario_id].risk_event_id) is not None
+        ]
+        decided_at = self._clock.at(now_mono_ns)
+        alert: Alert | None = None
+        if transition.state == "warning":
+            alert = Alert(
+                alert_id=self._ids.new("alert"),
+                text=synthesis.warning_text,
+                text_kind="approved_template",
+                delivery_state="queued",
+                valid_until_utc=decided_at + timedelta(milliseconds=profile.params.warning_ttl_ms),
+            )
+        return RiskDecision(
+            schema_version=SCHEMA_VERSION,
+            risk_event_id=transition.risk_event_id or "none",
+            session_id=self._session_id,
+            device_id=self._device_id,
+            scenario_id=synthesis.id,
+            policy_version=f"{profile.profile_id}@{profile.profile_version}",
+            state=transition.state,
+            previous_state=transition.previous_state,
+            severity=synthesis.severity if transition.state == "warning" else None,
+            evidence_ids=evidence_ids,
+            reason_codes=list(transition.reason_codes),
+            model_versions=model_versions,
+            decided_at_utc=decided_at,
+            alert=alert,
+            source_risk_event_ids=sources,
         )

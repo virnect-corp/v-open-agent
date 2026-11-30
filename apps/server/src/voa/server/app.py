@@ -274,9 +274,9 @@ class ServerRuntime:
             keys: tuple[str, ...] = (NOTICE_KEY,)
             default = DEGRADED_DEFAULT
         else:
-            severity = next(
-                (s.severity for s in mission.profile.scenarios if s.id == scenario_id), ""
-            )
+            severities = {s.id: s.severity for s in mission.profile.scenarios}
+            severities.update({s.id: s.severity for s in mission.profile.syntheses})  # ADR-0012
+            severity = severities.get(scenario_id, "")
             keys = (scenario_id, severity)
             default = ATTENTION_DEFAULT
         style_id = choose_style(

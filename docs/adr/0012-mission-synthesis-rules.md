@@ -66,7 +66,8 @@ syntheses:
 | 현재 | 규칙 결과 | 다음 | reason |
 |---|---|---|---|
 | unknown 제외 | 모름 | unknown | `synthesis_input_unknown` |
-| clear/resolved/unknown | 참 | candidate (`sustain_ms` 0이면 바로 warning) | `synthesis_condition_met` |
+| clear/resolved | 참 | candidate (`sustain_ms` 0이고 근거가 신선하면 바로 warning) | `synthesis_condition_met` |
+| unknown | 참 | candidate (바로 warning 금지, INV-03) | `synthesis_condition_met` |
 | candidate | 참이 `sustain_ms` 이상 | warning | `synthesis_sustained` |
 | candidate/unknown | 거짓 | clear | `synthesis_condition_cleared` |
 | warning | 거짓 | resolved | `synthesis_condition_cleared` |

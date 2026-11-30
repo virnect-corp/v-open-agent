@@ -1,11 +1,11 @@
 """Validated policy configuration, without file I/O (SPEC 4.9, INV-06)."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Union
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from voa.contracts.enums import MotionClass, QualityFlag, Severity, SourceKind
+from voa.contracts.enums import MotionClass, QualityFlag, RiskState, Severity, SourceKind
 from voa.contracts.types import MODEL_CONFIG, BBox, Id, Score
 
 ProfileErrorCode = Literal["file_not_found", "yaml_invalid", "profile_invalid"]
@@ -54,6 +54,8 @@ class ScenarioProfile(BaseModel):
     blocking_flags: list[QualityFlag]
     warning_text: str = Field(min_length=1)
     severity: Severity
+    # ADR-0012: false = decisions only, a synthesis alerts instead (default keeps old missions)
+    alert: bool = True
 
     @field_validator("warning_text")
     @classmethod
@@ -77,6 +79,83 @@ class ScenarioProfile(BaseModel):
         return self
 
 
+# --- ADR-0012 synthesis rules: conditions over scenario states only ---
+
+
+class StateCondition(BaseModel):
+    """True when the scenario's current state is one of `in`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+    scenario: Id
+    states: list[RiskState] = Field(alias="in", min_length=1)
+
+
+class AllOf(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    all_of: "list[Rule]" = Field(min_length=1)
+
+
+class AnyOf(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    any_of: "list[Rule]" = Field(min_length=1)
+
+
+class AtLeastSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    n: int = Field(ge=1)
+    of: "list[Rule]" = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _n_fits(self) -> "AtLeastSpec":
+        if self.n > len(self.of):
+            raise ValueError("at_least.n must not exceed the number of rules")
+        return self
+
+
+class AtLeast(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    at_least: AtLeastSpec
+
+
+Rule = Union[StateCondition, AllOf, AnyOf, AtLeast]  # noqa: UP007 - recursive forward refs
+AllOf.model_rebuild()
+AnyOf.model_rebuild()
+AtLeastSpec.model_rebuild()
+
+
+def rule_scenarios(rule: Rule) -> set[str]:
+    """Scenario IDs a rule refers to."""
+    if isinstance(rule, StateCondition):
+        return {rule.scenario}
+    children = (
+        rule.all_of
+        if isinstance(rule, AllOf)
+        else rule.any_of
+        if isinstance(rule, AnyOf)
+        else rule.at_least.of
+    )
+    return set().union(*(rule_scenarios(child) for child in children))
+
+
+class SynthesisProfile(BaseModel):
+    """A second-layer judgement over scenario states (ADR-0012)."""
+
+    model_config = MODEL_CONFIG
+
+    id: Id
+    severity: Severity
+    warning_text: str = Field(min_length=1)
+    when: Rule
+    sustain_ms: int = Field(default=0, ge=0)
+
+    @field_validator("warning_text")
+    @classmethod
+    def _nonblank_warning(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("warning_text must not be blank")
+        return value
+
+
 class PolicyProfile(BaseModel):
     model_config = MODEL_CONFIG
 
@@ -85,6 +164,7 @@ class PolicyProfile(BaseModel):
     degraded_notice_text: str = Field(min_length=1)
     params: PolicyParams
     scenarios: list[ScenarioProfile] = Field(min_length=1)
+    syntheses: list[SynthesisProfile] = Field(default_factory=list)  # ADR-0012
 
     @field_validator("degraded_notice_text")
     @classmethod
@@ -98,4 +178,22 @@ class PolicyProfile(BaseModel):
         ids = [scenario.id for scenario in self.scenarios]
         if len(ids) != len(set(ids)):
             raise ValueError("scenario IDs must be unique")
+        return self
+
+    @model_validator(mode="after")
+    def _syntheses_refer_to_scenarios(self) -> "PolicyProfile":
+        """ADR-0012 §6: known scenarios, unique IDs, every silent scenario feeds a synthesis."""
+        scenario_ids = {scenario.id for scenario in self.scenarios}
+        synthesis_ids = [synthesis.id for synthesis in self.syntheses]
+        if len(synthesis_ids) != len(set(synthesis_ids)) or scenario_ids & set(synthesis_ids):
+            raise ValueError("synthesis IDs must be unique and differ from scenario IDs")
+        used: set[str] = set()
+        for synthesis in self.syntheses:
+            referenced = rule_scenarios(synthesis.when)
+            if not referenced <= scenario_ids:
+                raise ValueError("a synthesis refers to an unknown scenario")
+            used |= referenced
+        silent = {scenario.id for scenario in self.scenarios if not scenario.alert}
+        if not silent <= used:
+            raise ValueError("a scenario with alert: false must feed a synthesis")
         return self

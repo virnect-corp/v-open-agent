@@ -267,10 +267,15 @@ function editorView(state) {
           field("ROI x1, y1, x2, y2", h("input", { value: (s.roi ?? []).join(", "), onchange: (e) => { setScenario(editor, i, "roi", e.target.value); changed(); } })),
         ),
         field("경고 문구", h("input", { class: "wide", value: s.warning_text, onchange: (e) => { setScenario(editor, i, "warning_text", e.target.value); changed(); } })),
+        h("label", { class: "check" }, h("input", { type: "checkbox", checked: s.alert !== false, onchange: (e) => { setScenario(editor, i, "alert", e.target.checked); changed(); } }), " 이 감시가 직접 경고 (끄면 종합 감시가 알림)"),
         h("button", { class: "link danger", onclick: () => { if (!removeScenario(editor, i)) controller.set({ error: "판정 규칙은 하나 이상 있어야 합니다." }); else changed(); } }, "이 규칙 빼기"),
       ),
     ),
     h("button", { onclick: () => { addScenario(editor, models); changed(); } }, "판정 규칙 추가"),
+    h("h3", {}, "종합 감시 (ADR-0012)"),
+    (p.syntheses ?? []).length
+      ? h("ul", { class: "mono" }, p.syntheses.map((s) => h("li", {}, `${s.id} (${s.severity}, 지속 ${s.sustain_ms ?? 0} ms): ${JSON.stringify(s.when)}`)))
+      : h("p", { class: "muted" }, "없음. 여러 감시를 묶어 하나로 알리려면 아래 고급 JSON의 syntheses에 추가합니다."),
     h("h3", {}, "임계값"),
     h("div", { class: "row" }, number("min_score", "0.01"), number("confirm_frames", "1"), number("clear_frames", "1"), number("staleness_ms", "100"), number("unknown_after_ms", "100"), number("warning_ttl_ms", "100")),
     h("h3", {}, "HUD와 프레임 간격"),

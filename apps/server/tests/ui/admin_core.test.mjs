@@ -310,3 +310,11 @@ test("before handing the login to the sim window it is checked; an expired one l
   assert.equal(expired.controller.state.error, message("unauthorized"));
   assert.equal(expired.controller.api.hasToken(), false);
 });
+
+
+test("a scenario can be made silent so a synthesis alerts instead (ADR-0012)", () => {
+  const editor = newEditor({ mission_id: "m", name: "m", description: "", latest_version: 0, status: "draft", draft: null, published: null }, ["m1"]);
+  setScenario(editor, 0, "alert", false);
+  assert.equal(editor.profile.scenarios[0].alert, false);
+  assert.equal(editor.dirty, true);
+});
