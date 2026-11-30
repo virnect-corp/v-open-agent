@@ -37,6 +37,7 @@
   scripts/extract-frames.sh <video> <name> [fps]   # 영상 -> apps/server/var/frames/<name> (Docker ffmpeg)
   scripts/vision.sh python -m voa.eval --frames apps/server/var/frames/<name> --fps 5  # C0 평가 보고서
   scripts/vision.sh python -m voa.eval --frames apps/server/var/frames/<name> --fps 3 --profile apps/server/config/profiles/fire_c1.yaml  # 화재(C1b)
+  # 정답 구간 평가(TASK-34, ADR-0013): 위 명령에 --labels <voa.labels/1 JSON> [--video <원본>] [--target ID] [--grace-s N]
   # 시뮬레이터 화재: --model rtdetr-r18-dfire --score-floor 0.05 (Provider 하한이 profile min_score보다 높으면 근거가 버려짐)
   ```
 - `dev` 서비스는 `network_mode: none`이다. 테스트는 네트워크 없이 통과해야 한다.

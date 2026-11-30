@@ -74,6 +74,16 @@
   ```
 
   오경고 영상에서 0회, 위험 영상에서 적절한 시점에 경고가 나는지 본다. 정답 구간이 없으면 `event_recall`과 `false_alerts_per_hour`는 `TBD`로 둔다(규칙 10).
+- **정답 구간 평가** (ADR-0013): 영상에서 사건이 보이는 구간을 정답 파일(`voa.labels/1`, 영상 SHA-256 지문 포함)로 만들고 같이 돌리면 놓침 비율, 시간당 오경고, 첫 경고 지연이 측정값이 된다. 사건이 없는 정상 영상은 구간 0개로 만들어 오경고만 잰다(T-R14, T-R20).
+
+  ```bash
+  scripts/extract-frames.sh ~/Movies/fire01.mp4 fire01 3       # 프레임과 source.json(지문)
+  scripts/vision.sh python -m voa.eval --frames apps/server/var/frames/fire01 --fps 3 \
+      --profile apps/server/config/profiles/<mission>.yaml \
+      --labels apps/server/var/labels/fire01.json [--target <경고 ID>] [--grace-s 1]
+  ```
+
+  정답 파일과 프레임 폴더의 지문이 다르거나 fps가 다르면 평가하지 않는다. 정답 파일은 관리자 페이지 "평가" 화면에서 만든다(TASK-34A). 그 전에는 JSON을 직접 쓴다.
 - **Provider 하한**: 서버는 Provider 하한을 `min(0.25, 미션 min_score)`로 둔다(SPEC §7.6). 오프라인 시뮬레이터는 미션을 읽지 않으므로 `--score-floor`를 명시한다.
 
 ## 6. 미션 작성
