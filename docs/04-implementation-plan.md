@@ -144,6 +144,8 @@ TASK-15 검증 (2026-11-10): 네트워크 차단 Docker 개발 컨테이너에�
 | TASK-48 | 모델 불러오기 경합 | NFR-03 | `ModelPool.detector`에 모델별 불러오기 잠금(같은 모델은 한 번만, 실패는 저장 안 함, 다른 모델은 동시) (§7.6) | 동시 요청 3개에 불러오기 1번, 실패 후 재시도, 서로 다른 모델 병렬 | 47 | DONE |
 | TASK-49 | 새 미션 추가 가이드 | INP-05, ENG-15 | `docs/06-new-mission-guide.md`: 요구 정의, 데이터 라이선스, 제로샷 탐색과 미세조정(1 epoch 먼저), manifest, 임계값 스윕과 리플레이, 미션 작성(LLM 초안은 선택, 종합 규칙은 ADR-0012), 게시와 현장 확인, 유지(재학습은 임계값만), 화재/크랙 비교. AGENTS 문서 목록 | 화재 작업의 실제 명령과 수치로 따라 할 수 있음 | 48 | DONE |
 | TASK-50 | GPU 서버 추론 | NFR-03, INP-01 | `TransformersRtDetr(device)`, 탐지기 factory와 `ModelPool`의 장치(기본 `VOA_INFERENCE_DEVICE`, 배치 요청 장치로 다시 불러오기), `cuda` 배치(GPU가 보이지 않으면 `device_unavailable`), `server-cuda` Docker target과 compose 서비스 (§7.6, §7.7, §8.3) | 설정 장치로 불러오기, 장치 변경 시 다시 불러오기, GPU 없음은 device_unavailable, CPU 실모델 회귀, 노트북 RTX 3070 실측 | 48 | DONE |
+| TASK-51 | ADR-0012 종합 규칙 결정 | ENG, EXP | `docs/adr/0012-mission-synthesis-rules.md`(A안: 엔진 종합 감시, 감시별 `alert`, MVP 조건 재료), OQ-13 결정 반영 | 소유자 결정 기록 | 50 | DONE |
+| TASK-52 | 종합 감시 구현 | ENG, EXP, COM-03 | PolicyProfile `syntheses`와 시나리오 `alert`, 3값 규칙 평가(`all_of`/`any_of`/`at_least`), `sustain_ms`, 종합 상태 기계와 결정/경고, 근거(감시의 최근 met 관측, 신선도)와 `source_risk_event_ids`, reason_code 4개, 게시 검증, 계약 스냅샷, Android 모델, 관리자 편집기 표시 (SPEC §4, ADR-0012) | 3값 진리표, 화재 예(경고 1건, 감시 경고 0건), 감시 unknown 전파, `sustain_ms` 경계, 오래된 근거로는 warning 불가, INV-05/06, `syntheses` 없는 미션 회귀 | 51 | TODO |
 
 **Android 연동 (소유자 지시, 2026-11-26)**: Android 참조 클라이언트도 이 계약(핸드셰이크 인증, 계정, 미션 선택, 연결 후 프레임 업로드, `presentation` HUD와 상태 표시줄, 정원 초과 안내)에 **맞춰 개발해야** 한다. 작업은 `docs/05-android-client-plan.md`의 **AND-06A**이고, 선행은 TASK-40, 40A, 41, 42, 43, 44다. 서버 Task를 진행할 때 Android 쪽 영향(`apps/android/protocol` 계약 스냅샷 포함)을 함께 보고한다.
 
