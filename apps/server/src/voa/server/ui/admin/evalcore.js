@@ -346,7 +346,7 @@ export const RUN_FPS = [1, 2, 3, 5];
 export const RUN_MESSAGES = {
   eval_busy: "다른 평가가 진행 중입니다. 끝나거나 1분 동안 멈추면 다시 시도하세요.",
   capacity_exceeded: "장치 세션이 가득 차서 평가를 시작할 수 없습니다(평가도 한 자리를 씁니다).",
-  no_model_deployed: "미션의 모델이 배치되지 않았습니다. 모델 배치 탭에서 먼저 배치하세요.",
+  no_model_deployed: "미션의 모델이 배치되지 않았습니다. 모델 배치 메뉴에서 먼저 배치하세요.",
   eval_not_found: "평가가 취소되었습니다(1분 넘게 프레임이 없었거나 다른 곳에서 취소).",
   target_invalid: "채점 대상 ID가 미션에 없습니다.",
   frame_rejected: "프레임을 만들지 못했습니다(JPEG 변환 실패).",
@@ -504,4 +504,13 @@ export function frameMarks(view, fps, duration, maxMarks = 300) {
   const marks = [];
   for (let k = first; k <= last; k++) marks.push(round3(k / fps));
   return marks;
+}
+
+/** "2026-11-30T03:29:10Z" -> local "11-30 12:29" (the page shows the viewer's time). */
+export function localTime(iso, withDate = true) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n) => String(n).padStart(2, "0");
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return withDate ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}` : time;
 }

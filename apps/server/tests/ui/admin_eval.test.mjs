@@ -335,3 +335,14 @@ test("evaluation frame marks show where frames are taken, only when readable", (
   assert.deepEqual(frameMarks({ start: 59, end: 60 }, 2, 60), [59, 59.5]); // never past the last frame
   assert.deepEqual(frameMarks(fullView(3600), 5, 3600), []); // too many to draw
 });
+
+import { localTime } from "../../src/voa/server/ui/admin/evalcore.js";
+
+test("run times are shown in the viewer's local time", () => {
+  const iso = "2026-11-30T03:29:10Z";
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, "0");
+  assert.equal(localTime(iso), `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`);
+  assert.equal(localTime(iso, false), `${pad(d.getHours())}:${pad(d.getMinutes())}`);
+  assert.equal(localTime("not a time"), "not a time");
+});

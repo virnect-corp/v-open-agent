@@ -19,12 +19,19 @@ import { createEvalPanel } from "./eval.js";
 const TAB_NAMES = {
   missions: "미션",
   users: "착용자",
+  capacity: "서버 상태",
   models: "모델 배치",
-  settings: "프레임 간격과 HUD",
-  capacity: "용량",
-  eval: "평가",
+  eval: "모델 평가",
+  settings: "장치 표시 설정",
   changes: "변경 기록",
 };
+// Left menu groups (TASK-45A)
+const MENU = [
+  ["운영", ["missions", "users", "capacity"]],
+  ["모델", ["models", "eval"]],
+  ["설정", ["settings"]],
+  ["기록", ["changes"]],
+];
 const STATUS_NAMES = { draft: "편집 중", published: "게시됨", archived: "보관됨" };
 const WEIGHT_NAMES = { ready: "준비됨", missing: "없음", sha256_mismatch: "sha256 불일치" };
 const USER_STATUS = { pending: "승인 대기", active: "사용 중", disabled: "사용 중지" };
@@ -99,7 +106,7 @@ function render(state) {
   const shown = root.firstElementChild;
   if (state.screen === "main" && state.tab === "eval" && shown?.dataset.tab === "eval") {
     shown.querySelector("[data-banner]")?.replaceChildren(...banner(state).filter(Boolean));
-    shown.querySelector(".content")?.setAttribute("aria-busy", state.busy ? "true" : "false");
+    shown.querySelector(".page")?.setAttribute("aria-busy", state.busy ? "true" : "false");
     return;
   }
   const view =
@@ -165,16 +172,33 @@ function passwordView(state) {
 
 // --- main ---
 
+// Left menu (TASK-45A): each page has a title and one line saying what it is for.
+const PAGES = {
+  missions: ["미션", "착용자가 고르는 목적 단위입니다. 편집하고 검증한 뒤 게시하면 새로 시작하는 세션부터 쓰입니다."],
+  users: ["착용자", "가입한 착용자를 승인하거나 사용을 중지합니다."],
+  models: ["모델 배치", "서버에서 추론할 모델을 올리고 내립니다."],
+  settings: ["장치 표시 설정", "장치가 프레임을 보내는 간격과 경고(HUD) 표시 방식입니다."],
+  capacity: ["서버 상태", "동시 세션, 진행 중인 평가, 최근 1분 추론 횟수입니다."],
+  eval: ["모델 평가", "녹화 영상에 정답 구간을 표시하고, 모델로 평가해 결과를 비교합니다."],
+  changes: ["변경 기록", "관리자가 바꾼 내용과 결과입니다. 요청 내용과 비밀번호는 남기지 않습니다."],
+};
+
 function mainView(state) {
+  const item = (tab) =>
+    h(
+      "button",
+      {
+        class: tab === state.tab ? "side-item active" : "side-item",
+        "aria-current": tab === state.tab ? "page" : null,
+        onclick: () => controller.show(tab),
+      },
+      TAB_NAMES[tab],
+    );
   const nav = h(
     "nav",
-    { class: "tabs", "aria-label": "관리 메뉴" },
-    TABS.map((tab) =>
-      h(
-        "button",
-        { class: tab === state.tab ? "tab active" : "tab", "aria-current": tab === state.tab ? "page" : null, onclick: () => controller.show(tab) },
-        TAB_NAMES[tab],
-      ),
+    { class: "side-nav", "aria-label": "관리 메뉴" },
+    MENU.map(([group, tabs]) =>
+      h("div", { class: "side-group" }, h("span", { class: "side-group-name" }, group), tabs.filter((tab) => TABS.includes(tab)).map(item)),
     ),
   );
   const views = {
@@ -186,19 +210,30 @@ function mainView(state) {
     eval: evalView,
     changes: changesView,
   };
+  const [title, description] = PAGES[state.tab];
   return h(
     "div",
     { class: "shell", "data-tab": state.tab },
     h(
-      "header",
-      { class: "top" },
-      h("strong", {}, "VOA 관리자"),
-      h("span", { class: "muted" }, `${state.username ?? ""} 로그인`),
-      h("button", { class: "link right", onclick: openSim }, "시뮬레이터"),
-      h("button", { class: "link", onclick: () => controller.logout() }, "로그아웃"),
+      "aside",
+      { class: "sidebar" },
+      h("strong", { class: "brand" }, "VOA 관리자"),
+      nav,
+      h(
+        "div",
+        { class: "side-foot" },
+        h("span", { class: "muted" }, `${state.username ?? ""} 로그인`),
+        h("button", { class: "link", onclick: openSim }, "시뮬레이터 열기"),
+        h("button", { class: "link", onclick: () => controller.logout() }, "로그아웃"),
+      ),
     ),
-    nav,
-    h("main", { class: "content", "aria-busy": state.busy ? "true" : "false" }, h("div", { "data-banner": "" }, ...banner(state)), views[state.tab](state)),
+    h(
+      "main",
+      { class: "page", "aria-busy": state.busy ? "true" : "false" },
+      h("header", { class: "page-head" }, h("h1", {}, title), h("p", { class: "muted" }, description)),
+      h("div", { "data-banner": "" }, ...banner(state)),
+      h("div", { class: "content" }, views[state.tab](state)),
+    ),
   );
 }
 
@@ -217,8 +252,6 @@ function missionsView(state) {
   return h(
     "section",
     {},
-    h("h2", {}, "미션"),
-    h("p", { class: "muted" }, "착용자가 고르는 목적 단위입니다. 편집하고 검증한 뒤 게시하면 새로 시작하는 세션부터 쓰입니다."),
     h(
       "table",
       {},
@@ -341,7 +374,6 @@ function usersView(state) {
   return h(
     "section",
     {},
-    h("h2", {}, "착용자"),
     h("p", { class: "muted" }, "승인 대기 계정이 먼저 보입니다. 사용을 중지하면 진행 중인 세션도 끝납니다."),
     h(
       "table",
@@ -388,7 +420,6 @@ function modelsView(state) {
   return h(
     "section",
     {},
-    h("h2", {}, "모델 배치"),
     h("p", { class: "muted" }, "여러 모델을 동시에 배치할 수 있습니다. 가중치는 로컬 파일만 읽고 sha256을 확인합니다."),
     h(
       "table",
@@ -436,8 +467,8 @@ function modelsView(state) {
 
 function settingsView(state) {
   const s = state.settings;
-  if (!s) return h("section", {}, h("h2", {}, "프레임 간격과 HUD"), h("p", { class: "muted" }, "설정을 불러오지 못했습니다. 저장하면 새 설정으로 바뀝니다."), settingsForm(state, { frame_interval_ms: 333, hud_style_map: {}, styles: {} }));
-  return h("section", {}, h("h2", {}, "프레임 간격과 HUD"), h("p", { class: "muted" }, "판단 규칙이 아니라 표시와 전송 설정이라 진행 중인 세션에도 바로 적용됩니다. 미션에 자체 값이 있으면 미션 값이 우선합니다."), settingsForm(state, s));
+  if (!s) return h("section", {}, h("p", { class: "muted" }, "설정을 불러오지 못했습니다. 저장하면 새 설정으로 바뀝니다."), settingsForm(state, { frame_interval_ms: 333, hud_style_map: {}, styles: {} }));
+  return h("section", {}, h("p", { class: "muted" }, "판단 규칙이 아니라 표시와 전송 설정이라 진행 중인 세션에도 바로 적용됩니다. 미션에 자체 값이 있으면 미션 값이 우선합니다."), settingsForm(state, s));
 }
 
 function settingsForm(state, s) {
@@ -473,13 +504,13 @@ function settingsForm(state, s) {
 
 function capacityView(state) {
   const c = state.capacity;
-  if (!c) return h("section", {}, h("h2", {}, "용량"));
+  if (!c) return h("section", {});
   const per = Object.entries(c.inferences_last_minute);
   return h(
     "section",
     {},
-    h("div", { class: "row between" }, h("h2", {}, "용량"), h("button", { onclick: () => controller.show("capacity") }, "새로고침")),
-    h("p", {}, `동시 세션 ${c.sessions} / ${c.max_sessions}`),
+    h("div", { class: "row" }, h("button", { onclick: () => controller.show("capacity") }, "새로고침")),
+    h("p", {}, `동시 세션 ${c.sessions} / ${c.max_sessions}`, c.evaluation ? " (모델 평가 1건 진행 중, 한 자리 사용)" : ""),
     h("p", {}, "최근 1분 추론: ", per.length ? per.map(([m, n]) => `${m} ${n}회`).join(", ") : "없음"),
     h(
       "table",
@@ -494,7 +525,6 @@ function changesView(state) {
   return h(
     "section",
     {},
-    h("h2", {}, "변경 기록"),
     h(
       "table",
       {},

@@ -10,6 +10,7 @@ import {
   alertMarks,
   frameCount,
   frameSize,
+  localTime,
   metricText,
   evalApi,
   evalMessage,
@@ -49,25 +50,52 @@ export function createEvalPanel(controller, h) {
     runner: null, // the EvalRunner while a run is going
     progress: null, // { frame, total, alerts }
     runs: [], // finished runs for this video, newest first
-    shown: null, // run_id drawn on the timeline, or "live"
+    compare: new Set(), // run_ids drawn as result rows under the timeline (step 3)
     // TASK-34C
     view: null, // the visible part of the timeline, null = the whole video
     label: "fire", // the name a new range gets
+    step: 1, // TASK-45A: 1 = ranges, 2 = run, 3 = results; any step can be opened any time
   };
 
   const video = h("video", { class: "eval-video", controls: true, preload: "metadata", playsinline: true });
   const panel = h("section", { class: "eval" });
   const parts = {
     head: h("div", {}),
+    steps: h("nav", { class: "eval-steps", "aria-label": "평가 단계" }),
     videoBox: h("div", { class: "eval-video-box" }, video),
     timeline: h("div", { class: "eval-timeline" }),
     zoom: h("div", { class: "row eval-zoom" }),
     controls: h("div", { class: "row eval-controls" }),
     segments: h("div", {}),
     run: h("div", {}),
+    results: h("div", {}),
     saved: h("div", {}),
   };
-  panel.append(parts.head, parts.videoBox, parts.timeline, parts.zoom, parts.controls, parts.segments, parts.run, parts.saved);
+  // which parts each step shows; the <video> stays in the page so playback is kept
+  const STEP_PARTS = {
+    head: [1, 2, 3],
+    steps: [1, 2, 3],
+    videoBox: [1, 3],
+    timeline: [1, 3],
+    zoom: [1, 3],
+    controls: [1, 3],
+    segments: [1],
+    saved: [1],
+    run: [2],
+    results: [3],
+  };
+  panel.append(
+    parts.head,
+    parts.steps,
+    parts.videoBox,
+    parts.timeline,
+    parts.zoom,
+    parts.controls,
+    parts.segments,
+    parts.saved,
+    parts.run,
+    parts.results,
+  );
 
   const say = (code) => controller.set({ error: evalMessage(code), notice: null });
   const ok = (text) => controller.set({ error: null, notice: text });
@@ -81,7 +109,7 @@ export function createEvalPanel(controller, h) {
     const token = s.token;
     if (s.url) URL.revokeObjectURL(s.url);
     if (s.runner) s.runner.cancel();
-    Object.assign(s, { file, url: null, duration: null, hashing: null, editor: null, fromServer: false, confirmDelete: false, runs: [], shown: null, progress: null, view: null });
+    Object.assign(s, { file, url: null, duration: null, hashing: null, editor: null, fromServer: false, confirmDelete: false, runs: [], compare: new Set(), progress: null, view: null });
     controller.set({ error: null, notice: null });
     if (file.size > MAX_VIDEO_BYTES) return say("too_large");
     s.url = URL.createObjectURL(file);
@@ -232,7 +260,8 @@ export function createEvalPanel(controller, h) {
     const data = await controller.request("GET", `/v1/admin/eval/runs?sha256=${s.editor.video.sha256}`);
     if (data) {
       s.runs = data.runs;
-      if (s.shown === null && s.runs.length) s.shown = s.runs[0].run_id;
+      for (const id of [...s.compare]) if (!s.runs.some((r) => r.run_id === id)) s.compare.delete(id);
+      if (s.compare.size === 0 && s.runs.length) s.compare.add(s.runs[0].run_id);
     }
     draw();
   }
@@ -264,13 +293,12 @@ export function createEvalPanel(controller, h) {
     video.pause();
     const total = frameCount(s.editor.video.duration_s, s.options.fps);
     s.progress = { frame: 0, total, alerts: [] };
-    s.shown = "live";
     s.runner = new EvalRunner(controller, {
       grab,
       onProgress: (p) => {
         s.progress = p;
         drawRun();
-        drawTimeline();
+        drawSteps();
       },
     });
     controller.set({ error: null, notice: null });
@@ -286,10 +314,10 @@ export function createEvalPanel(controller, h) {
     s.runner = null;
     s.progress = null;
     if (done.ok) {
-      s.shown = done.result.run_id;
+      s.compare = new Set([done.result.run_id]);
+      s.step = 3;
       ok(`평가를 마쳤습니다: 경고 ${done.result.alerts.length}건.`);
     } else {
-      s.shown = null;
       if (done.code !== "unauthorized") say(done.code);
     }
     await loadRuns();
@@ -298,7 +326,7 @@ export function createEvalPanel(controller, h) {
   async function deleteRun(runId) {
     const done = await controller.request("DELETE", `/v1/admin/eval/runs/${runId}`);
     if (done === null) return draw();
-    if (s.shown === runId) s.shown = null;
+    s.compare.delete(runId);
     ok("평가 기록을 지웠습니다.");
     await loadRuns();
   }
@@ -335,14 +363,9 @@ export function createEvalPanel(controller, h) {
         );
       }
     }
-    fill(parts.head, 
-      h("h2", {}, "평가: 정답 구간 표시"),
-      h(
-        "p",
-        { class: "muted" },
-        "내 PC의 영상을 열어 사건(예: 화재)이 보이는 구간을 표시합니다. 영상은 서버로 올라가지 않고, 지문과 구간만 저장됩니다. 같은 영상을 다시 열면 저장된 정답을 불러옵니다.",
-      ),
-      h("div", { class: "row" }, field("영상 열기", fileInput), h("div", { class: "eval-info" }, ...info)),
+    fill(
+      parts.head,
+      h("div", { class: "row" }, field("영상 열기 (서버로 올라가지 않습니다)", fileInput), h("div", { class: "eval-info" }, ...info)),
     );
   }
 
@@ -390,37 +413,49 @@ export function createEvalPanel(controller, h) {
         return tick;
       }),
     );
-    fill(parts.timeline, track, resultLane(duration), ticks);
+    fill(parts.timeline, track, ticks, resultLanes());
     movePlayhead();
   }
 
-  /** The run shown under the track: its labelled ranges (missed ones marked) and alerts. */
-  function resultLane(duration) {
-    const live = s.shown === "live" && s.progress;
-    const result = live ? null : s.runs.find((r) => r.run_id === s.shown);
-    if (!live && !result) return null;
-    const lane = h("div", { class: "eval-lane", "aria-label": "평가 결과" });
-    const missed = new Set((result?.score?.missed_segments ?? []).map((m) => `${m.start_s}|${m.end_s}`));
-    for (const seg of result?.labels?.segments ?? []) {
-      const kind = seg.label === IGNORE_LABEL ? " ignore" : missed.has(`${seg.start_s}|${seg.end_s}`) ? " missed" : "";
-      const block = h("div", { class: `eval-lane-seg${kind}`, title: seg.label });
+  /** Step 3: one row per chosen run under the track, newest first, each with its caption. */
+  function resultLanes() {
+    if (s.step !== 3) return null;
+    const runs = s.runs.filter((r) => s.compare.has(r.run_id));
+    if (!runs.length) return h("p", { class: "muted eval-lane-empty" }, "아래 표에서 비교할 평가 기록을 체크하세요.");
+    return h("div", { class: "eval-lanes" }, runs.map(resultLane));
+  }
+
+  function resultLane(result) {
+    const lane = h("div", { class: "eval-lane", "aria-label": `평가 결과 ${runCaption(result)}` });
+    const missed = new Set((result.score?.missed_segments ?? []).map((m) => `${m.start_s}|${m.end_s}`));
+    for (const seg of result.labels?.segments ?? []) {
+      const kind = seg.label === IGNORE_LABEL ? "ignore" : missed.has(`${seg.start_s}|${seg.end_s}`) ? "missed" : "caught";
+      const block = h("div", { class: `eval-lane-seg ${kind}`, title: `${seg.label} ${kind === "missed" ? "놓침" : kind === "ignore" ? "판정 제외" : "경고 있음"}` });
       place(block, seg);
       lane.append(block);
     }
-    const marks = live
-      ? s.progress.alerts.map((a) => ({ ...a, kind: "unscored" }))
-      : alertMarks(result);
-    for (const mark of marks) {
-      const el = h("div", { class: `eval-mark ${mark.kind}`, title: `${mark.scenario_id} ${formatTime(mark.t_s)}` });
+    for (const mark of alertMarks(result)) {
+      const symbol = mark.kind === "hit" ? "✔" : mark.kind === "false" ? "✘" : "•";
+      const name = mark.kind === "hit" ? "적중" : mark.kind === "false" ? "오경고" : "경고";
+      const el = h("div", { class: `eval-mark ${mark.kind}`, title: `${name} ${formatTime(mark.t_s)} ${mark.scenario_id}` }, symbol);
       el.style.left = `${pct(mark.t_s)}%`;
       lane.append(el);
     }
-    if (live) {
-      const done = h("div", { class: "eval-lane-done" });
-      done.style.width = `${(s.progress.frame / s.progress.total) * 100}%`;
-      lane.append(done);
-    }
-    return lane;
+    const sc = result.score;
+    const summary = sc
+      ? `놓침 ${sc.segments - sc.hit_segments}/${sc.segments}, 오경고 ${sc.false_alerts.length}건`
+      : "정답 없음(채점 안 함)";
+    return h(
+      "div",
+      { class: "eval-lane-row" },
+      h("div", { class: "eval-lane-caption" }, h("strong", {}, runCaption(result)), h("span", { class: "muted" }, ` ${summary}`)),
+      lane,
+    );
+  }
+
+  function runCaption(r) {
+    const models = Object.keys(r.models).join(", ") || "-";
+    return `${r.mission.mission_id} v${r.mission.version}, ${models}, ${r.fps} fps, ${localTime(r.finished_at_utc)}`;
   }
 
   function place(block, seg) {
@@ -484,9 +519,9 @@ export function createEvalPanel(controller, h) {
       h("button", { onclick: () => seek(now() + 1), disabled: !s.url, title: "→" }, "+1초"),
       speed,
       h("span", { class: "mono" }, formatTime(video.currentTime)),
-      h("button", { class: "primary", onclick: markIn, disabled, title: "I" }, "시작 표시 (I)"),
-      h("button", { class: "primary", onclick: markOut, disabled, title: "O" }, "끝 표시 (O)"),
-      h(
+      s.step !== 1 ? null : h("button", { class: "primary", onclick: markIn, disabled, title: "I" }, "시작 표시 (I)"),
+      s.step !== 1 ? null : h("button", { class: "primary", onclick: markOut, disabled, title: "O" }, "끝 표시 (O)"),
+      s.step !== 1 ? null : h(
         "label",
         { class: "inline" },
         "새 구간 이름 ",
@@ -502,7 +537,7 @@ export function createEvalPanel(controller, h) {
           },
         }),
       ),
-      labelList(),
+      s.step !== 1 ? null : labelList(),
       s.editor?.pendingStart != null ? h("span", { class: "badge draft" }, `시작 ${formatTime(s.editor.pendingStart)} 표시됨`) : null,
     );
   }
@@ -603,6 +638,37 @@ export function createEvalPanel(controller, h) {
     );
   }
 
+  function goStep(step) {
+    s.step = step;
+    draw();
+  }
+
+  function drawSteps() {
+    const editor = s.editor;
+    const status = {
+      1: !editor ? "영상을 여세요" : `구간 ${editor.segments.length}개, ${editor.dirty ? "저장 안 됨" : s.fromServer ? "저장됨" : "변경 없음"}`,
+      2: s.progress ? `진행 ${Math.round((s.progress.frame / s.progress.total) * 100)}%` : "모델로 판정",
+      3: editor ? `기록 ${s.runs.length}건` : "",
+    };
+    const names = { 1: "평가 구간 지정", 2: "평가 시작", 3: "결과 보기" };
+    fill(
+      parts.steps,
+      [1, 2, 3].map((step) =>
+        h(
+          "button",
+          {
+            class: step === s.step ? "eval-step active" : "eval-step",
+            "aria-current": step === s.step ? "step" : null,
+            onclick: () => goStep(step),
+          },
+          h("span", { class: "eval-step-no" }, String(step)),
+          h("span", { class: "eval-step-text" }, h("strong", {}, names[step]), h("small", { class: "muted" }, status[step])),
+        ),
+      ),
+    );
+    for (const [name, steps] of Object.entries(STEP_PARTS)) parts[name].hidden = !steps.includes(s.step);
+  }
+
   function drawRun() {
     if (!s.editor) return fill(parts.run);
     const running = s.runner !== null;
@@ -628,12 +694,52 @@ export function createEvalPanel(controller, h) {
           h("button", { class: "danger", onclick: () => s.runner?.cancel() }, "취소"),
         ]
       : [];
+    fill(
+      parts.run,
+      h("h3", {}, "평가 설정"),
+      h(
+        "p",
+        { class: "muted" },
+        `영상에서 프레임을 뽑아 서버 모델로 판정하고, 저장된 정답으로 채점합니다. 프레임은 판정 뒤 버려집니다. 평가는 장치 세션 한 자리를 쓰고 한 번에 하나만 돕니다. 이 설정이면 ${frames}프레임입니다.`,
+      ),
+      h(
+        "div",
+        { class: "row" },
+        field("미션(게시본)", mission),
+        field("fps", fps),
+        field("끝난 뒤 적중 인정(초)", grace),
+        h("button", { class: "primary", onclick: startRun, disabled: running || !s.missions.length }, running ? "평가 중" : "평가 실행"),
+        ...progress,
+      ),
+      s.editor.dirty
+        ? h("p", { class: "banner error" }, "정답 구간이 저장되지 않았습니다. 평가는 서버에 저장된 정답으로 채점합니다. ", h("button", { class: "link", onclick: () => goStep(1) }, "① 평가 구간 지정으로 가기"))
+        : null,
+      s.progress ? h("p", { class: "muted" }, "평가 중에는 영상 재생과 구간 편집을 막습니다. 끝나면 결과 보기로 넘어갑니다.") : null,
+    );
+  }
+
+  function drawResults() {
+    if (!s.editor) return fill(parts.results, h("p", { class: "muted" }, "먼저 영상을 여세요."));
     const rows = s.runs.map((r) => {
       const sc = r.score;
       return h(
         "tr",
-        { class: r.run_id === s.shown ? "selected" : null },
-        h("td", { class: "muted" }, r.finished_at_utc.replace("T", " ").slice(0, 19)),
+        { class: s.compare.has(r.run_id) ? "selected" : null },
+        h(
+          "td",
+          {},
+          h("input", {
+            type: "checkbox",
+            checked: s.compare.has(r.run_id),
+            "aria-label": "타임라인에 표시",
+            onchange: (e) => {
+              if (e.target.checked) s.compare.add(r.run_id);
+              else s.compare.delete(r.run_id);
+              draw();
+            },
+          }),
+        ),
+        h("td", { class: "muted" }, localTime(r.finished_at_utc)),
         h("td", {}, `${r.mission.mission_id} v${r.mission.version}`),
         h("td", { class: "mono" }, Object.entries(r.models).map(([id, rev]) => `${id}@${rev}`).join(", ")),
         h("td", {}, `${r.fps}`),
@@ -649,41 +755,32 @@ export function createEvalPanel(controller, h) {
         h(
           "td",
           { class: "actions" },
-          h("button", { onclick: () => { s.shown = r.run_id; draw(); } }, "타임라인에 보기"),
           h("button", { class: "danger", onclick: () => deleteRun(r.run_id) }, "삭제"),
         ),
       );
     });
+    const legend = h(
+      "div",
+      { class: "eval-legend" },
+      h("span", {}, h("i", { class: "sw caught" }), "정답 구간(경고 있음)"),
+      h("span", {}, h("i", { class: "sw missed" }), "놓친 구간(경고 없음)"),
+      h("span", {}, h("i", { class: "sw ignore" }), "판정 제외(ignore)"),
+      h("span", {}, h("b", { class: "eval-mark-sample hit" }, "✔"), "적중 경고"),
+      h("span", {}, h("b", { class: "eval-mark-sample false" }, "✘"), "오경고"),
+    );
     fill(
-      parts.run,
-      h("h3", {}, "평가 실행"),
-      h(
-        "p",
-        { class: "muted" },
-        `영상에서 프레임을 뽑아 서버 모델로 판정하고, 저장된 정답으로 채점합니다. 프레임은 판정 뒤 버려집니다. 평가는 장치 세션 한 자리를 쓰고 한 번에 하나만 돕니다. 이 설정이면 ${frames}프레임입니다.`,
-      ),
-      h(
-        "div",
-        { class: "row" },
-        field("미션(게시본)", mission),
-        field("fps", fps),
-        field("끝난 뒤 적중 인정(초)", grace),
-        h("button", { class: "primary", onclick: startRun, disabled: running || !s.missions.length }, running ? "평가 중" : "평가 실행"),
-        ...progress,
-      ),
-      h(
-        "p",
-        { class: "muted" },
-        "타임라인 아래 줄: 회색 = 채점에 쓴 정답 구간(빨간 테두리 = 놓침), 초록 = 적중 경고, 빨강 = 오경고, 파랑 = 진행 중 경고.",
-      ),
+      parts.results,
+      h("h3", {}, "평가 기록 (서버에 저장됨)"),
+      legend,
+      h("p", { class: "muted" }, "표에서 체크한 기록이 타임라인 아래에 한 줄씩 쌓입니다. 여러 개를 체크하면 같은 영상의 결과를 위아래로 비교할 수 있습니다."),
       s.runs.length
         ? h(
             "table",
             {},
-            h("thead", {}, h("tr", {}, ["완료 시각", "미션", "모델", "fps", "놓침 없음 비율", "시간당 오경고", "첫 경고 지연", "이름별 적중", "경고", ""].map((x) => h("th", {}, x)))),
+            h("thead", {}, h("tr", {}, ["표시", "완료 시각", "미션", "모델", "fps", "놓침 없음 비율", "시간당 오경고", "첫 경고 지연", "이름별 적중", "경고", ""].map((x) => h("th", {}, x)))),
             h("tbody", {}, rows),
           )
-        : h("p", { class: "muted" }, "이 영상의 평가 기록이 없습니다."),
+        : h("p", { class: "muted" }, "이 영상의 평가 기록이 없습니다. ② 평가 시작에서 실행하세요."),
     );
   }
 
@@ -706,7 +803,7 @@ export function createEvalPanel(controller, h) {
                   h("td", {}, formatTime(row.duration_s)),
                   h("td", {}, String(row.segments)),
                   h("td", { class: "mono", title: row.sha256 }, row.sha256.slice(0, 12)),
-                  h("td", { class: "muted" }, row.updated_at_utc),
+                  h("td", { class: "muted" }, localTime(row.updated_at_utc)),
                 ),
               ),
             ),
@@ -727,11 +824,13 @@ export function createEvalPanel(controller, h) {
 
   function draw() {
     drawHead();
+    drawSteps();
     drawTimeline();
     drawZoom();
     drawControls();
     drawSegments();
     drawRun();
+    drawResults();
     drawSaved();
   }
 
@@ -756,8 +855,8 @@ export function createEvalPanel(controller, h) {
     const key = event.key.toLowerCase();
     const handled = {
       " ": togglePlay,
-      i: markIn,
-      o: markOut,
+      i: () => s.step === 1 && markIn(),
+      o: () => s.step === 1 && markOut(),
       arrowleft: () => seek(now() - (event.shiftKey ? 5 : 1)),
       arrowright: () => seek(now() + (event.shiftKey ? 5 : 1)),
       ",": () => seek(now() - 0.1),
@@ -766,8 +865,8 @@ export function createEvalPanel(controller, h) {
       "=": () => zoomBy(2),
       "-": () => zoomBy(0.5),
       "0": () => setView(fullView(durationNow())),
-      delete: () => { if (s.editor?.selected != null) act((e) => e.remove(e.selected)); },
-      backspace: () => { if (s.editor?.selected != null) act((e) => e.remove(e.selected)); },
+      delete: () => { if (s.step === 1 && s.editor?.selected != null) act((e) => e.remove(e.selected)); },
+      backspace: () => { if (s.step === 1 && s.editor?.selected != null) act((e) => e.remove(e.selected)); },
     }[key];
     if (!handled) return;
     event.preventDefault();
