@@ -18,7 +18,14 @@ from voa.contracts.observation import Observation
 _Value = str | int | None
 MetadataRow = dict[str, _Value]
 _Table = Literal[
-    "sessions", "observations_meta", "decisions", "alerts", "users", "admin_changes", "eval_labels"
+    "sessions",
+    "observations_meta",
+    "decisions",
+    "alerts",
+    "users",
+    "admin_changes",
+    "eval_labels",
+    "eval_runs",
 ]
 
 _COLUMNS: dict[_Table, tuple[str, ...]] = {
@@ -88,6 +95,16 @@ _COLUMNS: dict[_Table, tuple[str, ...]] = {
         "segments",
         "labels_json",
         "updated_at_utc",
+    ),
+    # Web evaluation results (ADR-0013 §2): alert times, metrics and model versions only.
+    "eval_runs": (
+        "run_id",
+        "video_sha256",
+        "mission_id",
+        "mission_version",
+        "alerts",
+        "result_json",
+        "finished_at_utc",
     ),
 }
 
@@ -168,6 +185,15 @@ CREATE TABLE IF NOT EXISTS eval_labels (
     segments INTEGER NOT NULL,
     labels_json TEXT NOT NULL,
     updated_at_utc TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS eval_runs (
+    run_id TEXT PRIMARY KEY NOT NULL,
+    video_sha256 TEXT NOT NULL,
+    mission_id TEXT NOT NULL,
+    mission_version INTEGER NOT NULL,
+    alerts INTEGER NOT NULL,
+    result_json TEXT NOT NULL,
+    finished_at_utc TEXT NOT NULL
 );
 """
 
@@ -342,6 +368,49 @@ class SQLiteStore:
             "SELECT video_sha256, video_name, segments, labels_json, updated_at_utc "
             "FROM eval_labels ORDER BY updated_at_utc DESC, video_sha256"
         ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_eval_run(
+        self,
+        *,
+        run_id: str,
+        video_sha256: str,
+        mission_id: str,
+        mission_version: int,
+        alerts: int,
+        result_json: str,
+        finished_at_utc: datetime,
+    ) -> None:
+        self._save(
+            "eval_runs",
+            (
+                run_id,
+                video_sha256,
+                mission_id,
+                mission_version,
+                alerts,
+                result_json,
+                _utc_text(finished_at_utc),
+            ),
+        )
+
+    def delete_eval_run(self, run_id: str) -> bool:
+        return self._delete("eval_runs", run_id)
+
+    def list_eval_runs(
+        self, video_sha256: str | None = None, limit: int = 100
+    ) -> list[MetadataRow]:
+        columns = ", ".join(_COLUMNS["eval_runs"])
+        if video_sha256 is None:
+            rows = self._connection.execute(
+                f"SELECT {columns} FROM eval_runs ORDER BY finished_at_utc DESC LIMIT ?", (limit,)
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                f"SELECT {columns} FROM eval_runs WHERE video_sha256 = ? "
+                "ORDER BY finished_at_utc DESC LIMIT ?",
+                (video_sha256, limit),
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def save_observation(self, observation: Observation, *, admission_status: str) -> None:

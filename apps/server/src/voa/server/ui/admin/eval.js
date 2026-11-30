@@ -3,8 +3,14 @@
 // fingerprint, name, length and ranges go to the server or into the exported JSON.
 // The <video> element is created once and kept, so a re-render never stops playback.
 import {
+  EvalRunner,
   LabelEditor,
   MAX_VIDEO_BYTES,
+  RUN_FPS,
+  alertMarks,
+  frameCount,
+  frameSize,
+  metricText,
   evalApi,
   evalMessage,
   exportName,
@@ -28,6 +34,13 @@ export function createEvalPanel(controller, h) {
     fromServer: false,
     saved: [],
     confirmDelete: false,
+    // TASK-34B
+    missions: [],
+    options: { mission: "", fps: 3, grace: 0 },
+    runner: null, // the EvalRunner while a run is going
+    progress: null, // { frame, total, alerts }
+    runs: [], // finished runs for this video, newest first
+    shown: null, // run_id drawn on the timeline, or "live"
   };
 
   const video = h("video", { class: "eval-video", controls: true, preload: "metadata", playsinline: true });
@@ -38,9 +51,10 @@ export function createEvalPanel(controller, h) {
     timeline: h("div", { class: "eval-timeline" }),
     controls: h("div", { class: "row eval-controls" }),
     segments: h("div", {}),
+    run: h("div", {}),
     saved: h("div", {}),
   };
-  panel.append(parts.head, parts.videoBox, parts.timeline, parts.controls, parts.segments, parts.saved);
+  panel.append(parts.head, parts.videoBox, parts.timeline, parts.controls, parts.segments, parts.run, parts.saved);
 
   const say = (code) => controller.set({ error: evalMessage(code), notice: null });
   const ok = (text) => controller.set({ error: null, notice: text });
@@ -53,7 +67,8 @@ export function createEvalPanel(controller, h) {
     s.token += 1;
     const token = s.token;
     if (s.url) URL.revokeObjectURL(s.url);
-    Object.assign(s, { file, url: null, duration: null, hashing: null, editor: null, fromServer: false, confirmDelete: false });
+    if (s.runner) s.runner.cancel();
+    Object.assign(s, { file, url: null, duration: null, hashing: null, editor: null, fromServer: false, confirmDelete: false, runs: [], shown: null, progress: null });
     controller.set({ error: null, notice: null });
     if (file.size > MAX_VIDEO_BYTES) return say("too_large");
     s.url = URL.createObjectURL(file);
@@ -90,7 +105,7 @@ export function createEvalPanel(controller, h) {
       s.editor = new LabelEditor({ sha256, name: file.name, duration_s: duration });
       ok("이 영상의 저장된 정답이 없습니다. 새로 표시하세요.");
     }
-    draw();
+    await loadRuns();
   }
 
   // --- actions ---
@@ -98,6 +113,7 @@ export function createEvalPanel(controller, h) {
   const now = () => video.currentTime;
   function act(fn) {
     if (!ready()) return say("not_ready");
+    if (s.runner) return; // frames are being taken from the video
     const error = fn(s.editor);
     if (error) say(error);
     else controller.set({ error: null });
@@ -106,12 +122,12 @@ export function createEvalPanel(controller, h) {
   const markIn = () => act((e) => e.markIn(now()));
   const markOut = () => act((e) => e.markOut(now()));
   function togglePlay() {
-    if (!s.url) return;
+    if (!s.url || s.runner) return; // frames are being taken from the video
     if (video.paused) video.play().catch(() => drawControls()); // blocked without a user gesture
     else video.pause();
   }
   function seek(t) {
-    if (s.duration) video.currentTime = Math.min(Math.max(t, 0), s.duration);
+    if (s.duration && !s.runner) video.currentTime = Math.min(Math.max(t, 0), s.duration);
   }
 
   async function save() {
@@ -173,6 +189,100 @@ export function createEvalPanel(controller, h) {
     if (data) s.saved = data.labels;
     draw();
   }
+
+  // --- evaluation runs (TASK-34B) ---
+
+  async function loadMissions() {
+    const data = await controller.request("GET", "/v1/admin/missions");
+    if (!data) return;
+    s.missions = data.missions.filter((m) => m.status !== "archived" && m.latest_version > 0);
+    if (!s.missions.some((m) => m.mission_id === s.options.mission)) s.options.mission = s.missions[0]?.mission_id ?? "";
+  }
+
+  async function loadRuns() {
+    if (!s.editor) return draw();
+    const data = await controller.request("GET", `/v1/admin/eval/runs?sha256=${s.editor.video.sha256}`);
+    if (data) {
+      s.runs = data.runs;
+      if (s.shown === null && s.runs.length) s.shown = s.runs[0].run_id;
+    }
+    draw();
+  }
+
+  const canvas = h("canvas", { class: "hidden" });
+  /** Frame k at k / fps from the local video, as a JPEG no larger than 640 px. */
+  async function grab(k) {
+    const t = Math.min(k / s.options.fps, Math.max(0, s.duration - 0.001));
+    if (Math.abs(video.currentTime - t) > 1e-4) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("seek timeout")), 10000);
+        video.addEventListener("seeked", () => { clearTimeout(timer); resolve(); }, { once: true });
+        video.currentTime = t;
+      });
+    }
+    const [width, height] = frameSize(video.videoWidth, video.videoHeight);
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d").drawImage(video, 0, 0, width, height);
+    return await new Promise((resolve, reject) =>
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("jpeg"))), "image/jpeg", 0.85),
+    );
+  }
+
+  async function startRun() {
+    if (!ready() || s.runner) return;
+    if (s.editor.dirty) return say("save_first");
+    if (!s.options.mission) return say("no_mission");
+    video.pause();
+    const total = frameCount(s.editor.video.duration_s, s.options.fps);
+    s.progress = { frame: 0, total, alerts: [] };
+    s.shown = "live";
+    s.runner = new EvalRunner(controller, {
+      grab,
+      onProgress: (p) => {
+        s.progress = p;
+        drawRun();
+        drawTimeline();
+      },
+    });
+    controller.set({ error: null, notice: null });
+    draw();
+    const done = await s.runner.run({
+      video_sha256: s.editor.video.sha256,
+      video_name: s.editor.video.name,
+      duration_s: s.editor.video.duration_s,
+      mission_id: s.options.mission,
+      fps: s.options.fps,
+      grace_s: s.options.grace,
+    });
+    s.runner = null;
+    s.progress = null;
+    if (done.ok) {
+      s.shown = done.result.run_id;
+      ok(`평가를 마쳤습니다: 경고 ${done.result.alerts.length}건.`);
+    } else {
+      s.shown = null;
+      if (done.code !== "unauthorized") say(done.code);
+    }
+    await loadRuns();
+  }
+
+  async function deleteRun(runId) {
+    const done = await controller.request("DELETE", `/v1/admin/eval/runs/${runId}`);
+    if (done === null) return draw();
+    if (s.shown === runId) s.shown = null;
+    ok("평가 기록을 지웠습니다.");
+    await loadRuns();
+  }
+
+  // the page is closing during a run: tell the server now instead of after 1 minute
+  window.addEventListener("pagehide", () => {
+    const runId = s.runner?.runId;
+    const token = controller.api.handoffToken();
+    if (!runId || !token) return;
+    s.runner.cancel();
+    fetch(`/v1/admin/eval/runs/${runId}`, { method: "DELETE", keepalive: true, headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+  });
 
   // --- drawing ---
 
@@ -245,8 +355,36 @@ export function createEvalPanel(controller, h) {
         return tick;
       }),
     );
-    fill(parts.timeline, track, ticks);
+    fill(parts.timeline, track, resultLane(duration), ticks);
     movePlayhead();
+  }
+
+  /** The run shown under the track: its labelled ranges (missed ones marked) and alerts. */
+  function resultLane(duration) {
+    const live = s.shown === "live" && s.progress;
+    const result = live ? null : s.runs.find((r) => r.run_id === s.shown);
+    if (!live && !result) return null;
+    const lane = h("div", { class: "eval-lane", "aria-label": "평가 결과" });
+    const missed = new Set((result?.score?.missed_segments ?? []).map((m) => `${m.start_s}|${m.end_s}`));
+    for (const seg of result?.labels?.segments ?? []) {
+      const block = h("div", { class: missed.has(`${seg.start_s}|${seg.end_s}`) ? "eval-lane-seg missed" : "eval-lane-seg" });
+      place(block, seg, duration);
+      lane.append(block);
+    }
+    const marks = live
+      ? s.progress.alerts.map((a) => ({ ...a, kind: "unscored" }))
+      : alertMarks(result);
+    for (const mark of marks) {
+      const el = h("div", { class: `eval-mark ${mark.kind}`, title: `${mark.scenario_id} ${formatTime(mark.t_s)}` });
+      el.style.left = `${timeToPercent(mark.t_s, duration)}%`;
+      lane.append(el);
+    }
+    if (live) {
+      const done = h("div", { class: "eval-lane-done" });
+      done.style.width = `${(s.progress.frame / s.progress.total) * 100}%`;
+      lane.append(done);
+    }
+    return lane;
   }
 
   function place(block, seg, duration) {
@@ -357,6 +495,85 @@ export function createEvalPanel(controller, h) {
     );
   }
 
+  function drawRun() {
+    if (!s.editor) return fill(parts.run);
+    const running = s.runner !== null;
+    const mission = h(
+      "select",
+      { disabled: running, onchange: (e) => (s.options.mission = e.target.value), "aria-label": "미션" },
+      s.missions.map((m) => h("option", { value: m.mission_id, selected: m.mission_id === s.options.mission }, `${m.name} (v${m.latest_version})`)),
+    );
+    const fps = h(
+      "select",
+      { disabled: running, onchange: (e) => { s.options.fps = Number(e.target.value); drawRun(); }, "aria-label": "fps" },
+      RUN_FPS.map((v) => h("option", { value: v, selected: v === s.options.fps }, `${v} fps`)),
+    );
+    const grace = h("input", {
+      type: "number", min: 0, max: 60, step: 0.5, class: "short", value: s.options.grace, disabled: running,
+      onchange: (e) => (s.options.grace = Math.max(0, Number(e.target.value) || 0)),
+    });
+    const frames = frameCount(s.editor.video.duration_s, s.options.fps);
+    const progress = s.progress
+      ? [
+          h("progress", { max: s.progress.total, value: s.progress.frame }),
+          h("span", { class: "mono" }, ` ${s.progress.frame}/${s.progress.total} 프레임, 경고 ${s.progress.alerts.length}건`),
+          h("button", { class: "danger", onclick: () => s.runner?.cancel() }, "취소"),
+        ]
+      : [];
+    const rows = s.runs.map((r) => {
+      const sc = r.score;
+      return h(
+        "tr",
+        { class: r.run_id === s.shown ? "selected" : null },
+        h("td", { class: "muted" }, r.finished_at_utc.replace("T", " ").slice(0, 19)),
+        h("td", {}, `${r.mission.mission_id} v${r.mission.version}`),
+        h("td", { class: "mono" }, Object.entries(r.models).map(([id, rev]) => `${id}@${rev}`).join(", ")),
+        h("td", {}, `${r.fps}`),
+        h("td", {}, sc ? metricText(sc.event_recall) : "TBD"),
+        h("td", {}, sc ? metricText(sc.false_alerts_per_hour) : "TBD"),
+        h("td", {}, sc ? metricText(sc.first_alert_latency_s.p50, "초") : "TBD"),
+        h("td", {}, `${r.alerts.length}${sc ? ` (오경고 ${sc.false_alerts.length})` : ""}`),
+        h(
+          "td",
+          { class: "actions" },
+          h("button", { onclick: () => { s.shown = r.run_id; draw(); } }, "타임라인에 보기"),
+          h("button", { class: "danger", onclick: () => deleteRun(r.run_id) }, "삭제"),
+        ),
+      );
+    });
+    fill(
+      parts.run,
+      h("h3", {}, "평가 실행"),
+      h(
+        "p",
+        { class: "muted" },
+        `영상에서 프레임을 뽑아 서버 모델로 판정하고, 저장된 정답으로 채점합니다. 프레임은 판정 뒤 버려집니다. 평가는 장치 세션 한 자리를 쓰고 한 번에 하나만 돕니다. 이 설정이면 ${frames}프레임입니다.`,
+      ),
+      h(
+        "div",
+        { class: "row" },
+        field("미션(게시본)", mission),
+        field("fps", fps),
+        field("끝난 뒤 적중 인정(초)", grace),
+        h("button", { class: "primary", onclick: startRun, disabled: running || !s.missions.length }, running ? "평가 중" : "평가 실행"),
+        ...progress,
+      ),
+      h(
+        "p",
+        { class: "muted" },
+        "타임라인 아래 줄: 회색 = 채점에 쓴 정답 구간(빨간 테두리 = 놓침), 초록 = 적중 경고, 빨강 = 오경고, 파랑 = 진행 중 경고.",
+      ),
+      s.runs.length
+        ? h(
+            "table",
+            {},
+            h("thead", {}, h("tr", {}, ["완료 시각", "미션", "모델", "fps", "놓침 없음 비율", "시간당 오경고", "첫 경고 지연", "경고", ""].map((x) => h("th", {}, x)))),
+            h("tbody", {}, rows),
+          )
+        : h("p", { class: "muted" }, "이 영상의 평가 기록이 없습니다."),
+    );
+  }
+
   function drawSaved() {
     fill(parts.saved, 
       h("h3", {}, "저장된 정답"),
@@ -400,6 +617,7 @@ export function createEvalPanel(controller, h) {
     drawTimeline();
     drawControls();
     drawSegments();
+    drawRun();
     drawSaved();
   }
 
@@ -444,7 +662,11 @@ export function createEvalPanel(controller, h) {
   return {
     element: panel,
     /** Called when the tab opens: refresh the saved list. */
-    show: () => loadSaved(),
+    show: async () => {
+      await loadMissions();
+      await loadSaved();
+      if (s.editor) await loadRuns();
+    },
     draw,
   };
 }

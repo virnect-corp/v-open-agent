@@ -26,10 +26,13 @@ export const EVAL_MESSAGES = {
   labels_invalid: "정답 구간 형식이 맞지 않습니다(겹침, 역순, 범위).",
   sha256_mismatch: "영상 지문이 맞지 않습니다.",
   labels_not_found: "저장된 정답이 없습니다.",
+  save_first: "정답을 먼저 서버에 저장하세요. 평가는 서버에 저장된 정답으로 채점합니다.",
+  no_mission: "평가할 미션을 고르세요(게시된 미션만).",
+  cancelled: "평가를 취소했습니다. 기록은 남지 않습니다.",
 };
 
 export function evalMessage(code) {
-  return EVAL_MESSAGES[code] ?? `처리하지 못했습니다(${code}).`;
+  return EVAL_MESSAGES[code] ?? RUN_MESSAGES[code] ?? message(code);
 }
 
 // --- SHA-256, streamed so a large file is never held in memory at once ---
@@ -324,4 +327,111 @@ export function evalApi(controller) {
     save: (labels) => controller.request("PUT", `/v1/admin/eval/labels/${labels.video.sha256}`, { json: labels }),
     remove: (sha256) => controller.request("DELETE", `/v1/admin/eval/labels/${sha256}`),
   };
+}
+
+// --- web evaluation runs (TASK-34B, ADR-0013 §6) ---
+
+export const RUN_FPS = [1, 2, 3, 5];
+export const RUN_MESSAGES = {
+  eval_busy: "다른 평가가 진행 중입니다. 끝나거나 1분 동안 멈추면 다시 시도하세요.",
+  capacity_exceeded: "장치 세션이 가득 차서 평가를 시작할 수 없습니다(평가도 한 자리를 씁니다).",
+  no_model_deployed: "미션의 모델이 배치되지 않았습니다. 모델 배치 탭에서 먼저 배치하세요.",
+  eval_not_found: "평가가 취소되었습니다(1분 넘게 프레임이 없었거나 다른 곳에서 취소).",
+  target_invalid: "채점 대상 ID가 미션에 없습니다.",
+  frame_rejected: "프레임을 만들지 못했습니다(JPEG 변환 실패).",
+  no_frames: "보낸 프레임이 없습니다.",
+};
+
+/** Frame k is taken at k / fps while it is before the end (same count as the server). */
+export function frameCount(duration, fps) {
+  return Math.max(1, Math.ceil(Math.round(duration * fps * 1e6) / 1e6));
+}
+
+/** Fit the long side into 640 px (SPEC 7.6), keeping the aspect ratio. */
+export function frameSize(width, height, maxSide = 640) {
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+}
+
+/**
+ * Runs one evaluation: start, frames 0..n-1 in order, finish. `grab(k)` gives frame k as
+ * a JPEG Blob. One frame is in flight at a time. Cancelling (or an error) tells the server
+ * to drop the run, which then leaves no record.
+ */
+export class EvalRunner {
+  constructor(controller, { grab, onProgress = () => {} }) {
+    this.controller = controller;
+    this.grab = grab;
+    this.onProgress = onProgress;
+    this.runId = null;
+    this.cancelled = false;
+  }
+
+  async call(method, path, options) {
+    const result = await this.controller.api.call(method, path, options);
+    if (result.status === 401) {
+      this.controller.logout(message("unauthorized"));
+      return { ok: false, code: "unauthorized" };
+    }
+    return result.ok ? { ok: true, data: result.data } : { ok: false, code: result.data?.code ?? `http_${result.status}` };
+  }
+
+  async run(body) {
+    const started = await this.call("POST", "/v1/admin/eval/runs", { json: body });
+    if (!started.ok) return started;
+    this.runId = started.data.run_id;
+    const total = started.data.total_frames;
+    const alerts = [];
+    for (let k = 0; k < total; k++) {
+      if (this.cancelled) return this.abort("cancelled");
+      let blob;
+      try {
+        blob = await this.grab(k);
+      } catch {
+        return this.abort("frame_rejected");
+      }
+      if (this.cancelled) return this.abort("cancelled");
+      const sent = await this.call("POST", `/v1/admin/eval/runs/${this.runId}/frames?index=${k}`, {
+        bytes: blob,
+        contentType: "image/jpeg",
+      });
+      if (!sent.ok) return this.abort(sent.code);
+      alerts.push(...sent.data.new_alerts);
+      this.onProgress({ frame: k + 1, total, states: sent.data.states, alerts, providerMs: sent.data.provider_ms });
+    }
+    const finished = await this.call("POST", `/v1/admin/eval/runs/${this.runId}/finish`);
+    this.runId = null;
+    return finished.ok ? { ok: true, result: finished.data } : finished;
+  }
+
+  cancel() {
+    this.cancelled = true;
+  }
+
+  async abort(code) {
+    if (this.runId !== null && code !== "eval_not_found" && code !== "unauthorized") {
+      await this.controller.api.call("DELETE", `/v1/admin/eval/runs/${this.runId}`);
+    }
+    this.runId = null;
+    return { ok: false, code };
+  }
+}
+
+/** Alert marks for the timeline: hit (inside a range) or false, from a stored result. */
+export function alertMarks(result) {
+  const falseTimes = new Set((result.score?.false_alerts ?? []).map((a) => `${a.t_s}|${a.scenario_id}`));
+  const targets = result.targets === "all" ? null : new Set(result.targets);
+  return result.alerts
+    .filter((a) => targets === null || targets.has(a.scenario_id))
+    .map((a) => ({
+      t_s: a.t_s,
+      scenario_id: a.scenario_id,
+      kind: result.score === null ? "unscored" : falseTimes.has(`${a.t_s}|${a.scenario_id}`) ? "false" : "hit",
+    }));
+}
+
+/** Short text for a metric that may be TBD. */
+export function metricText(value, unit = "") {
+  if (value === null || value === undefined || value === "TBD") return "TBD";
+  return `${value}${unit}`;
 }

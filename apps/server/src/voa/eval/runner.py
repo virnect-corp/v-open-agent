@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Sized
 from dataclasses import asdict, dataclass, field
 
 from voa.contracts.decision import RiskDecision
-from voa.contracts.observation import Observation
+from voa.contracts.observation import Observation, ObservationDraft
 from voa.engine.engine import DecisionEngine
 from voa.engine.ports import FixedEpochClock, SequentialIdFactory
 from voa.engine.profile import PolicyProfile
@@ -96,6 +96,62 @@ def _hardware() -> dict[str, object]:
     }
 
 
+class FrameReplay:
+    """Frames in capture order -> engine, the way the server's tick loop would see them.
+
+    Shared by the CLI runner and the web evaluation (ADR-0013 §6), so both give the same
+    decisions for the same detections. Time is the frame's capture time (`k / fps`),
+    `engine.tick` runs every `tick_ms` between frames, IDs are sequential (INV-05).
+    """
+
+    def __init__(
+        self,
+        profile: PolicyProfile,
+        *,
+        tick_ms: int = 100,
+        timer: Callable[[], int] = time.perf_counter_ns,
+    ) -> None:
+        if tick_ms <= 0:
+            raise ValueError("tick_ms must be positive")
+        self.clock = FixedEpochClock()
+        self.engine = DecisionEngine(
+            EVAL_SESSION_ID, EVAL_DEVICE_ID, profile, SequentialIdFactory(), self.clock
+        )
+        self.decisions: list[RiskDecision] = []
+        self.alerts: list[AlertAt] = []
+        self.step_ns: list[int] = []
+        self._tick_ns = tick_ms * 1_000_000
+        self._next_tick = self._tick_ns
+        self._observations = 0
+        self._timer = timer
+
+    def _keep(self, new: list[RiskDecision], now_ns: int) -> None:
+        self.decisions.extend(new)
+        self.alerts.extend(AlertAt(now_ns / 1e9, d.scenario_id) for d in new if d.alert is not None)
+
+    def add(self, capture_ns: int, drafts: Iterable[ObservationDraft]) -> list[RiskDecision]:
+        """One frame's drafts (every model's, in model order); returns the new decisions."""
+        before = len(self.decisions)
+        while self._next_tick < capture_ns:
+            self._keep(self.engine.tick(self._next_tick), self._next_tick)
+            self._next_tick += self._tick_ns
+        for draft in drafts:
+            observation = Observation.from_draft(
+                draft,
+                observation_id=f"obs_{self._observations:04d}",
+                session_id=EVAL_SESSION_ID,
+                device_id=EVAL_DEVICE_ID,
+                server_received_mono_ns=capture_ns,
+                received_at_utc=self.clock.at(capture_ns),
+            )
+            self._observations += 1
+            started = self._timer()
+            result = self.engine.step(observation, capture_ns)
+            self.step_ns.append(self._timer() - started)
+            self._keep(result.decisions, capture_ns)
+        return self.decisions[before:]
+
+
 def run_eval(
     frames: Iterable[Frame],
     provider: RtDetrProvider,
@@ -110,46 +166,17 @@ def run_eval(
     timer: Callable[[], int] = time.perf_counter_ns,
     ground_truth: GroundTruth | None = None,
 ) -> EvalResult:
-    if tick_ms <= 0:
-        raise ValueError("tick_ms must be positive")
-    tick_ns = tick_ms * 1_000_000
-    next_tick = tick_ns
-    clock = FixedEpochClock()
-    engine = DecisionEngine(EVAL_SESSION_ID, EVAL_DEVICE_ID, profile, SequentialIdFactory(), clock)
-    decisions: list[RiskDecision] = []
+    replay = FrameReplay(profile, tick_ms=tick_ms, timer=timer)
     provider_ns: list[int] = []
-    step_ns: list[int] = []
-    processed = unknown_frames = observations = 0
-    alerts: list[AlertAt] = []
-
-    def keep(new: list[RiskDecision], now_ns: int) -> None:
-        decisions.extend(new)
-        alerts.extend(AlertAt(now_ns / 1e9, d.scenario_id) for d in new if d.alert is not None)
-
+    processed = unknown_frames = 0
     for frame in frames:
-        while next_tick < frame.capture_ts_monotonic_ns:
-            keep(engine.tick(next_tick), next_tick)
-            next_tick += tick_ns
         started = timer()
         drafts = provider.process(frame)
         provider_ns.append(timer() - started)
-        now = frame.capture_ts_monotonic_ns
-        for draft in drafts:
-            observation = Observation.from_draft(
-                draft,
-                observation_id=f"obs_{observations:04d}",
-                session_id=EVAL_SESSION_ID,
-                device_id=EVAL_DEVICE_ID,
-                server_received_mono_ns=now,
-                received_at_utc=clock.at(now),
-            )
-            observations += 1
-            started = timer()
-            result = engine.step(observation, now)
-            step_ns.append(timer() - started)
-            keep(result.decisions, now)
+        replay.add(frame.capture_ts_monotonic_ns, drafts)
         processed += 1
-        unknown_frames += any(state == "unknown" for state in engine.states().values())
+        unknown_frames += any(state == "unknown" for state in replay.engine.states().values())
+    decisions, alerts, step_ns = replay.decisions, replay.alerts, replay.step_ns
 
     total = len(frames) if isinstance(frames, Sized) else processed
     metrics: dict[str, object] = {

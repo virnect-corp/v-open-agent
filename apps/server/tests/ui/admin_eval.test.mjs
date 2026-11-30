@@ -187,3 +187,99 @@ test("an expired login during lookup logs out", async () => {
   assert.equal(await evalApi(controller).get(SHA), undefined);
   assert.equal(controller.state.screen, "login");
 });
+
+// --- web evaluation runs (TASK-34B) ---
+
+import { EvalRunner, alertMarks, frameCount, frameSize, metricText } from "../../src/voa/server/ui/admin/evalcore.js";
+
+test("frame count and size follow the server's rules", () => {
+  assert.equal(frameCount(6, 2), 12);
+  assert.equal(frameCount(6.2, 2), 13);
+  assert.equal(frameCount(95.2, 3), 286);
+  assert.equal(frameCount(0.1, 2), 1);
+  assert.deepEqual(frameSize(1920, 1080), [640, 360]);
+  assert.deepEqual(frameSize(1080, 1920), [360, 640]);
+  assert.deepEqual(frameSize(320, 180), [320, 180]);
+});
+
+function runController(handler) {
+  const calls = [];
+  const fetch = async (path, init) => {
+    calls.push([init.method, path]);
+    const [status, body] = handler(init.method, path, calls.length);
+    return { ok: status < 400, status, json: async () => body };
+  };
+  const controller = new AdminController(createApi(fetch));
+  controller.api.setToken("t");
+  controller.state.screen = "main";
+  return { controller, calls };
+}
+
+test("a run sends every frame in order once and finishes", async () => {
+  const { controller, calls } = runController((method, path) => {
+    if (path === "/v1/admin/eval/runs") return [200, { run_id: "eval_1", total_frames: 3 }];
+    if (path.includes("/frames")) {
+      const index = Number(path.split("index=")[1]);
+      return [200, { states: {}, new_alerts: index === 2 ? [{ t_s: 1, scenario_id: "s" }] : [], provider_ms: 5 }];
+    }
+    return [200, { run_id: "eval_1", alerts: [{ t_s: 1, scenario_id: "s" }] }];
+  });
+  const grabbed = [];
+  const progress = [];
+  const runner = new EvalRunner(controller, {
+    grab: async (k) => { grabbed.push(k); return new Blob([new Uint8Array([0xff, 0xd8])]); },
+    onProgress: (p) => progress.push(p.frame),
+  });
+  const done = await runner.run({ video_sha256: SHA });
+  assert.equal(done.ok, true);
+  assert.deepEqual(grabbed, [0, 1, 2]);
+  assert.deepEqual(progress, [1, 2, 3]);
+  assert.deepEqual(calls.map(([m, p]) => `${m} ${p}`), [
+    "POST /v1/admin/eval/runs",
+    "POST /v1/admin/eval/runs/eval_1/frames?index=0",
+    "POST /v1/admin/eval/runs/eval_1/frames?index=1",
+    "POST /v1/admin/eval/runs/eval_1/frames?index=2",
+    "POST /v1/admin/eval/runs/eval_1/finish",
+  ]);
+});
+
+test("cancelling or a failed frame drops the run on the server", async () => {
+  const { controller, calls } = runController((method, path) => {
+    if (method === "POST" && path === "/v1/admin/eval/runs") return [200, { run_id: "eval_2", total_frames: 5 }];
+    if (path.includes("index=1")) return [503, { code: "no_model_deployed" }];
+    if (method === "DELETE") return [200, { cancelled: "eval_2" }];
+    return [200, { states: {}, new_alerts: [], provider_ms: 1 }];
+  });
+  const runner = new EvalRunner(controller, { grab: async () => new Blob([]) });
+  assert.deepEqual(await runner.run({}), { ok: false, code: "no_model_deployed" });
+  assert.equal(calls.at(-1)[0], "DELETE");
+
+  const second = runController((method, path) =>
+    path === "/v1/admin/eval/runs" ? [200, { run_id: "eval_3", total_frames: 5 }] : method === "DELETE" ? [200, {}] : [200, { states: {}, new_alerts: [], provider_ms: 1 }],
+  );
+  const cancelling = new EvalRunner(second.controller, {
+    grab: async (k) => { if (k === 1) cancelling.cancel(); return new Blob([]); },
+  });
+  assert.deepEqual(await cancelling.run({}), { ok: false, code: "cancelled" });
+  assert.deepEqual(second.calls.map(([m]) => m), ["POST", "POST", "DELETE"]);
+});
+
+test("a refused start reports its code and sends nothing else", async () => {
+  const { controller, calls } = runController(() => [409, { code: "eval_busy" }]);
+  const runner = new EvalRunner(controller, { grab: async () => new Blob([]) });
+  assert.deepEqual(await runner.run({}), { ok: false, code: "eval_busy" });
+  assert.equal(calls.length, 1);
+});
+
+test("alert marks are hit, false or unscored", () => {
+  const scored = {
+    targets: "all",
+    alerts: [{ t_s: 2, scenario_id: "a" }, { t_s: 9, scenario_id: "a" }],
+    score: { false_alerts: [{ t_s: 9, scenario_id: "a" }] },
+  };
+  assert.deepEqual(alertMarks(scored).map((m) => m.kind), ["hit", "false"]);
+  assert.deepEqual(alertMarks({ ...scored, score: null }).map((m) => m.kind), ["unscored", "unscored"]);
+  assert.deepEqual(alertMarks({ ...scored, targets: ["b"] }), []);
+  assert.equal(metricText("TBD"), "TBD");
+  assert.equal(metricText(0.5, "/시간"), "0.5/시간");
+});

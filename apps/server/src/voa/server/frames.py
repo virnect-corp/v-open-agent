@@ -218,7 +218,7 @@ def _models(stream: SessionStream) -> list[tuple[str, float]]:
         model = scenario.required_models.get("object_detection")
         if model is not None:
             floors[model] = min(floors.get(model, 1.0), stream.profile.params.min_score)
-    return sorted(floors.items())
+    return sorted(floors.items())  # same rule as voa.server.evaluation.detection_models
 
 
 async def _process(

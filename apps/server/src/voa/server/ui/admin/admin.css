@@ -103,3 +103,12 @@ details { margin: 1rem 0; }
 .eval-controls { align-items: center; margin-bottom: 0.6rem; }
 .eval-actions { margin: 0.8rem 0 0.4rem; }
 tr.selected td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.eval-lane { position: relative; height: 18px; margin-top: 4px; background: var(--bg); border: 1px dashed var(--line); border-radius: 4px; overflow: hidden; }
+.eval-lane-seg { position: absolute; top: 3px; bottom: 3px; background: color-mix(in srgb, var(--muted) 35%, transparent); border-radius: 3px; }
+.eval-lane-seg.missed { outline: 2px solid var(--err-text); }
+.eval-mark { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; }
+.eval-mark.hit { background: var(--ok-text); }
+.eval-mark.false { background: var(--err-text); }
+.eval-mark.unscored { background: var(--accent); }
+.eval-lane-done { position: absolute; top: 0; bottom: 0; left: 0; background: color-mix(in srgb, var(--accent) 10%, transparent); pointer-events: none; }
+progress { width: 10rem; }
