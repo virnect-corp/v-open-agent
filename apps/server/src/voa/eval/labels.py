@@ -9,6 +9,9 @@ are scored against those ranges:
 - false alert: an alert in no range
 - `event_recall` = ranges with a hit / ranges, `false_alerts_per_hour` = false alerts
   per hour of non-event time, `first_alert_latency_s` = first hit - `start_s`
+- a range labelled `ignore` is unclear to a person: it is not an event, its alerts are
+  neither hits nor false alerts, and its time is not non-event time (TASK-34C)
+- `by_label`: recall and latency for each label, e.g. `fire_far` and `fire_near`
 
 A value that cannot be measured stays `TBD` (AGENTS rule 10). Pure: no I/O except
 `load_labels` and `sha256_file`, which read the file they are given.
@@ -25,6 +28,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 FORMAT = "voa.labels/1"
+IGNORE = "ignore"  # a range left out of scoring (TASK-34C)
 SOURCE_FORMAT = "voa.frames-source/1"
 TBD = "TBD"
 
@@ -73,8 +77,20 @@ class Labels(BaseModel):
         return self
 
     @property
+    def events(self) -> list["Segment"]:
+        return [segment for segment in self.segments if segment.label != IGNORE]
+
+    @property
+    def ignored(self) -> list["Segment"]:
+        return [segment for segment in self.segments if segment.label == IGNORE]
+
+    @property
     def event_s(self) -> float:
-        return sum(segment.end_s - segment.start_s for segment in self.segments)
+        return sum(segment.end_s - segment.start_s for segment in self.events)
+
+    @property
+    def ignore_s(self) -> float:
+        return sum(segment.end_s - segment.start_s for segment in self.ignored)
 
 
 def parse_labels(data: object) -> Labels:
@@ -123,6 +139,14 @@ def _segment_for(t_s: float, segments: list[Segment], grace_s: float) -> int | N
     return None
 
 
+def _latency(values: list[float]) -> dict[str, object]:
+    return {
+        "n": len(values),
+        "p50": round(statistics.median(values), 3) if values else TBD,
+        "max": round(max(values), 3) if values else TBD,
+    }
+
+
 def score(
     labels: Labels,
     alerts: Iterable[AlertAt],
@@ -138,28 +162,40 @@ def score(
         (a for a in alerts if wanted is None or a.scenario_id in wanted),
         key=lambda a: (a.t_s, a.scenario_id),
     )
-    segments = labels.segments
+    segments = labels.events
+    ignored = labels.ignored
     first_hit: dict[int, float] = {}
     false_alerts: list[dict[str, object]] = []
+    ignored_alerts = 0
     for alert in scored:
         index = _segment_for(alert.t_s, segments, grace_s)
         if index is None:
-            false_alerts.append({"t_s": round(alert.t_s, 3), "scenario_id": alert.scenario_id})
+            if any(s.start_s <= alert.t_s <= s.end_s for s in ignored):
+                ignored_alerts += 1
+            else:
+                false_alerts.append({"t_s": round(alert.t_s, 3), "scenario_id": alert.scenario_id})
         elif index not in first_hit:
             first_hit[index] = alert.t_s
 
     latencies = [first_hit[i] - segments[i].start_s for i in sorted(first_hit)]
-    non_event_s = labels.video.duration_s - labels.event_s
+    non_event_s = labels.video.duration_s - labels.event_s - labels.ignore_s
+    by_label: dict[str, dict[str, object]] = {}
+    for name in sorted({s.label for s in segments}):
+        indexes = [i for i, s in enumerate(segments) if s.label == name]
+        hits = [i for i in indexes if i in first_hit]
+        by_label[name] = {
+            "segments": len(indexes),
+            "hit_segments": len(hits),
+            "event_recall": round(len(hits) / len(indexes), 4),
+            "first_alert_latency_s": _latency([first_hit[i] - segments[i].start_s for i in hits]),
+        }
     return {
         "event_recall": round(len(first_hit) / len(segments), 4) if segments else TBD,
         "false_alerts_per_hour": (
             round(len(false_alerts) / (non_event_s / 3600), 3) if non_event_s > 0 else TBD
         ),
-        "first_alert_latency_s": {
-            "n": len(latencies),
-            "p50": round(statistics.median(latencies), 3) if latencies else TBD,
-            "max": round(max(latencies), 3) if latencies else TBD,
-        },
+        "first_alert_latency_s": _latency(latencies),
+        "by_label": by_label,
         "segments": len(segments),
         "hit_segments": len(first_hit),
         "missed_segments": [
@@ -169,7 +205,9 @@ def score(
         ],
         "alerts": len(scored),
         "false_alerts": false_alerts,
+        "ignored_alerts": ignored_alerts,
         "event_s": round(labels.event_s, 3),
+        "ignore_s": round(labels.ignore_s, 3),
         "non_event_s": round(non_event_s, 3),
         "grace_s": grace_s,
         "targets": sorted(wanted) if wanted is not None else "all",

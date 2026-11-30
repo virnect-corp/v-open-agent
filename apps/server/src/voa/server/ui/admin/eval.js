@@ -16,8 +16,17 @@ import {
   exportName,
   formatTime,
   hashFile,
-  pointToTime,
-  timeToPercent,
+  IGNORE_LABEL,
+  LABEL_SUGGESTIONS,
+  followView,
+  frameMarks,
+  fullView,
+  isLabel,
+  panView,
+  viewPercent,
+  viewTime,
+  zoomLevel,
+  zoomView,
 } from "./evalcore.js";
 
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
@@ -41,6 +50,9 @@ export function createEvalPanel(controller, h) {
     progress: null, // { frame, total, alerts }
     runs: [], // finished runs for this video, newest first
     shown: null, // run_id drawn on the timeline, or "live"
+    // TASK-34C
+    view: null, // the visible part of the timeline, null = the whole video
+    label: "fire", // the name a new range gets
   };
 
   const video = h("video", { class: "eval-video", controls: true, preload: "metadata", playsinline: true });
@@ -49,12 +61,13 @@ export function createEvalPanel(controller, h) {
     head: h("div", {}),
     videoBox: h("div", { class: "eval-video-box" }, video),
     timeline: h("div", { class: "eval-timeline" }),
+    zoom: h("div", { class: "row eval-zoom" }),
     controls: h("div", { class: "row eval-controls" }),
     segments: h("div", {}),
     run: h("div", {}),
     saved: h("div", {}),
   };
-  panel.append(parts.head, parts.videoBox, parts.timeline, parts.controls, parts.segments, parts.run, parts.saved);
+  panel.append(parts.head, parts.videoBox, parts.timeline, parts.zoom, parts.controls, parts.segments, parts.run, parts.saved);
 
   const say = (code) => controller.set({ error: evalMessage(code), notice: null });
   const ok = (text) => controller.set({ error: null, notice: text });
@@ -68,7 +81,7 @@ export function createEvalPanel(controller, h) {
     const token = s.token;
     if (s.url) URL.revokeObjectURL(s.url);
     if (s.runner) s.runner.cancel();
-    Object.assign(s, { file, url: null, duration: null, hashing: null, editor: null, fromServer: false, confirmDelete: false, runs: [], shown: null, progress: null });
+    Object.assign(s, { file, url: null, duration: null, hashing: null, editor: null, fromServer: false, confirmDelete: false, runs: [], shown: null, progress: null, view: null });
     controller.set({ error: null, notice: null });
     if (file.size > MAX_VIDEO_BYTES) return say("too_large");
     s.url = URL.createObjectURL(file);
@@ -120,7 +133,7 @@ export function createEvalPanel(controller, h) {
     draw();
   }
   const markIn = () => act((e) => e.markIn(now()));
-  const markOut = () => act((e) => e.markOut(now()));
+  const markOut = () => act((e) => e.markOut(now(), s.label));
   function togglePlay() {
     if (!s.url || s.runner) return; // frames are being taken from the video
     if (video.paused) video.play().catch(() => drawControls()); // blocked without a user gesture
@@ -129,6 +142,21 @@ export function createEvalPanel(controller, h) {
   function seek(t) {
     if (s.duration && !s.runner) video.currentTime = Math.min(Math.max(t, 0), s.duration);
   }
+
+  // --- timeline view (TASK-34C) ---
+
+  const durationNow = () => s.editor?.video.duration_s ?? s.duration ?? 0;
+  const currentView = () => s.view ?? fullView(durationNow());
+  const pct = (t) => viewPercent(t, currentView());
+  function setView(view) {
+    const duration = durationNow();
+    s.view = view.end - view.start >= duration - 1e-6 ? null : view;
+    drawTimeline();
+    drawZoom();
+  }
+  const zoomBy = (factor) => {
+    if (durationNow()) setView(zoomView(currentView(), factor, now(), durationNow()));
+  };
 
   async function save() {
     if (!ready()) return say("not_ready");
@@ -327,7 +355,7 @@ export function createEvalPanel(controller, h) {
         const block = h(
           "div",
           {
-            class: index === editor.selected ? "eval-seg selected" : "eval-seg",
+            class: `eval-seg${index === editor.selected ? " selected" : ""}${seg.label === IGNORE_LABEL ? " ignore" : ""}`,
             "data-index": index,
             title: `${seg.label} ${formatTime(seg.start_s)} ~ ${formatTime(seg.end_s)}`,
           },
@@ -335,22 +363,29 @@ export function createEvalPanel(controller, h) {
           h("span", { class: "eval-seg-label" }, seg.label),
           h("span", { class: "eval-handle end", "data-edge": "end", "aria-label": "끝 핸들" }),
         );
-        place(block, seg, duration);
+        place(block, seg);
         track.append(block);
       });
       if (editor.pendingStart !== null) {
         const pending = h("div", { class: "eval-pending" });
-        pending.style.left = `${timeToPercent(editor.pendingStart, duration)}%`; // CSSOM: CSP allows it
+        pending.style.left = `${pct(editor.pendingStart)}%`; // CSSOM: CSP allows it
         track.append(pending);
       }
     }
+    // where an evaluation at the chosen fps takes its frames (shown once zoomed in enough)
+    for (const t of duration ? frameMarks(currentView(), s.options.fps, duration) : []) {
+      const mark = h("div", { class: "eval-frame-mark", title: `평가 프레임 ${formatTime(t)}` });
+      mark.style.left = `${pct(t)}%`;
+      track.append(mark);
+    }
     track.append(h("div", { class: "eval-playhead" }));
     track.addEventListener("pointerdown", (event) => pointerDown(event, track, duration));
+    const view = currentView();
     const ticks = h(
       "div",
       { class: "eval-ticks" },
       [0, 0.25, 0.5, 0.75, 1].map((f) => {
-        const tick = h("span", {}, formatTime(f * duration));
+        const tick = h("span", {}, formatTime(view.start + f * (view.end - view.start)));
         tick.style.left = `${f * 100}%`;
         return tick;
       }),
@@ -367,8 +402,9 @@ export function createEvalPanel(controller, h) {
     const lane = h("div", { class: "eval-lane", "aria-label": "평가 결과" });
     const missed = new Set((result?.score?.missed_segments ?? []).map((m) => `${m.start_s}|${m.end_s}`));
     for (const seg of result?.labels?.segments ?? []) {
-      const block = h("div", { class: missed.has(`${seg.start_s}|${seg.end_s}`) ? "eval-lane-seg missed" : "eval-lane-seg" });
-      place(block, seg, duration);
+      const kind = seg.label === IGNORE_LABEL ? " ignore" : missed.has(`${seg.start_s}|${seg.end_s}`) ? " missed" : "";
+      const block = h("div", { class: `eval-lane-seg${kind}`, title: seg.label });
+      place(block, seg);
       lane.append(block);
     }
     const marks = live
@@ -376,7 +412,7 @@ export function createEvalPanel(controller, h) {
       : alertMarks(result);
     for (const mark of marks) {
       const el = h("div", { class: `eval-mark ${mark.kind}`, title: `${mark.scenario_id} ${formatTime(mark.t_s)}` });
-      el.style.left = `${timeToPercent(mark.t_s, duration)}%`;
+      el.style.left = `${pct(mark.t_s)}%`;
       lane.append(el);
     }
     if (live) {
@@ -387,17 +423,18 @@ export function createEvalPanel(controller, h) {
     return lane;
   }
 
-  function place(block, seg, duration) {
-    const left = timeToPercent(seg.start_s, duration);
+  function place(block, seg) {
+    const left = pct(seg.start_s);
     block.style.left = `${left}%`;
-    block.style.width = `${Math.max(timeToPercent(seg.end_s, duration) - left, 0.3)}%`;
+    block.style.width = `${Math.max(pct(seg.end_s) - left, 0.3)}%`;
   }
 
   // drag a handle, or press the track to seek (and drag to scrub)
   function pointerDown(event, track, duration) {
     if (!duration) return;
     const rect = track.getBoundingClientRect();
-    const timeAt = (e) => pointToTime(e.clientX, rect.left, rect.width, duration);
+    const view = currentView();
+    const timeAt = (e) => viewTime(e.clientX, rect.left, rect.width, view);
     const handle = event.target.closest(".eval-handle");
     const block = event.target.closest(".eval-seg");
     event.preventDefault();
@@ -406,7 +443,7 @@ export function createEvalPanel(controller, h) {
       const edge = handle.dataset.edge;
       const move = (e) => {
         s.editor.moveEdge(index, edge, timeAt(e));
-        place(block, s.editor.segments[index], duration);
+        place(block, s.editor.segments[index]);
         seek(edge === "start" ? s.editor.segments[index].start_s : s.editor.segments[index].end_s);
       };
       track.setPointerCapture(event.pointerId);
@@ -422,10 +459,16 @@ export function createEvalPanel(controller, h) {
     track.addEventListener("pointerup", () => { track.removeEventListener("pointermove", scrub); draw(); }, { once: true });
   }
 
-  function movePlayhead() {
+  /** `follow`: page the zoomed view with the playhead (playback, seeks), not when panning. */
+  function movePlayhead(follow = false) {
     const head = parts.timeline.querySelector(".eval-playhead");
     const duration = s.editor?.video.duration_s ?? s.duration;
-    if (head && duration) head.style.left = `${timeToPercent(video.currentTime, duration)}%`;
+    if (!head || !duration) return;
+    if (s.view && follow) {
+      const followed = followView(s.view, video.currentTime, duration); // page with the playhead
+      if (followed !== s.view) return setView(followed);
+    }
+    head.style.left = `${pct(video.currentTime)}%`;
   }
 
   function drawControls() {
@@ -443,7 +486,63 @@ export function createEvalPanel(controller, h) {
       h("span", { class: "mono" }, formatTime(video.currentTime)),
       h("button", { class: "primary", onclick: markIn, disabled, title: "I" }, "시작 표시 (I)"),
       h("button", { class: "primary", onclick: markOut, disabled, title: "O" }, "끝 표시 (O)"),
+      h(
+        "label",
+        { class: "inline" },
+        "새 구간 이름 ",
+        h("input", {
+          class: "short",
+          list: "eval-label-names",
+          value: s.label,
+          "aria-label": "새 구간 이름",
+          onchange: (e) => {
+            const name = e.target.value.trim();
+            if (isLabel(name)) s.label = name;
+            else { say("bad_label"); e.target.value = s.label; }
+          },
+        }),
+      ),
+      labelList(),
       s.editor?.pendingStart != null ? h("span", { class: "badge draft" }, `시작 ${formatTime(s.editor.pendingStart)} 표시됨`) : null,
+    );
+  }
+
+  function labelList() {
+    return h("datalist", { id: "eval-label-names" }, LABEL_SUGGESTIONS.map((name) => h("option", { value: name })));
+  }
+
+  function drawZoom() {
+    const duration = durationNow();
+    if (!duration) return fill(parts.zoom);
+    const view = currentView();
+    const level = zoomLevel(view, duration);
+    const pan = s.view
+      ? h("input", {
+          type: "range",
+          class: "eval-pan",
+          min: 0,
+          max: Math.max(duration - (view.end - view.start), 0),
+          step: 0.01,
+          value: view.start,
+          "aria-label": "보는 범위 이동",
+          oninput: (e) => {
+            s.view = panView(currentView(), Number(e.target.value), duration);
+            drawTimeline();
+            const text = parts.zoom.querySelector(".eval-zoom-range");
+            if (text) text.textContent = rangeText();
+          },
+        })
+      : null;
+    const rangeText = () => `${formatTime(currentView().start)} ~ ${formatTime(currentView().end)}`;
+    fill(
+      parts.zoom,
+      h("button", { onclick: () => zoomBy(0.5), disabled: !s.view, title: "-" }, "－ 축소"),
+      h("button", { onclick: () => zoomBy(2), title: "+" }, "＋ 확대"),
+      h("button", { onclick: () => setView(fullView(duration)), disabled: !s.view, title: "0" }, "전체 보기"),
+      h("span", { class: "mono muted eval-zoom-range" }, rangeText()),
+      h("span", { class: "muted" }, `x${level.toFixed(level < 10 ? 1 : 0)}`),
+      pan,
+      h("span", { class: "muted" }, s.view ? `세로 눈금 = ${s.options.fps} fps 평가 프레임 위치` : ""),
     );
   }
 
@@ -468,7 +567,7 @@ export function createEvalPanel(controller, h) {
         h("td", {}, timeInput(index, "start", seg.start_s), h("span", { class: "muted" }, ` ${formatTime(seg.start_s)}`)),
         h("td", {}, timeInput(index, "end", seg.end_s), h("span", { class: "muted" }, ` ${formatTime(seg.end_s)}`)),
         h("td", {}, `${(seg.end_s - seg.start_s).toFixed(1)}초`),
-        h("td", {}, h("input", { class: "short", value: seg.label, onchange: (e) => act((ed) => ed.setLabel(index, e.target.value.trim())) })),
+        h("td", {}, h("input", { class: "short", list: "eval-label-names", value: seg.label, onchange: (e) => act((ed) => ed.setLabel(index, e.target.value.trim())) })),
         h(
           "td",
           { class: "actions" },
@@ -478,7 +577,11 @@ export function createEvalPanel(controller, h) {
       ),
     );
     fill(parts.segments, 
-      h("h3", {}, `정답 구간 ${editor.segments.length}개 (사건 ${editor.eventSeconds.toFixed(1)}초 / 전체 ${editor.video.duration_s.toFixed(1)}초)`),
+      h(
+        "h3",
+        {},
+        `정답 구간 ${editor.segments.length}개 (사건 ${editor.eventSeconds.toFixed(1)}초${editor.ignoreSeconds ? `, 판정 제외 ${editor.ignoreSeconds.toFixed(1)}초` : ""} / 전체 ${editor.video.duration_s.toFixed(1)}초)`,
+      ),
       editor.segments.length
         ? h("table", {}, h("thead", {}, h("tr", {}, ["#", "시작(초)", "끝(초)", "길이", "이름", ""].map((t) => h("th", {}, t)))), h("tbody", {}, rows))
         : h("p", { class: "muted" }, "구간이 없습니다. 사건이 없는 정상 영상이면 그대로 저장해 오경고만 잴 수 있습니다."),
@@ -491,7 +594,12 @@ export function createEvalPanel(controller, h) {
         importInput,
         s.fromServer ? h("button", { class: "danger", onclick: removeOnServer }, s.confirmDelete ? "한 번 더 누르면 삭제" : "서버 정답 삭제") : null,
       ),
-      h("p", { class: "muted" }, "단축키: Space 재생/정지, I 시작, O 끝, ← → 1초 이동(Shift 5초), Delete 선택 구간 삭제. 타임라인을 눌러 이동하고, 구간 양 끝 핸들을 끌어 조정합니다."),
+      h("p", { class: "muted" }, "단축키: Space 재생/정지, I 시작, O 끝, ← → 1초 이동(Shift 5초), , . 0.1초 이동, + - 확대/축소, 0 전체 보기, Delete 선택 구간 삭제. 타임라인을 눌러 이동하고, 구간 양 끝 핸들을 끌어 조정합니다."),
+      h(
+        "p",
+        { class: "muted" },
+        "이름: 사람이 불로 알아볼 수 있는 구간을 표시합니다. 멀리서 작게 보이면 fire_far, 가까이서 크게 보이면 fire_near처럼 이름을 나누면 결과를 이름별로 봅니다. 사람도 판단하기 어려운 구간은 ignore로 표시하면 놓침과 오경고 모두에서 빠집니다.",
+      ),
     );
   }
 
@@ -505,7 +613,7 @@ export function createEvalPanel(controller, h) {
     );
     const fps = h(
       "select",
-      { disabled: running, onchange: (e) => { s.options.fps = Number(e.target.value); drawRun(); }, "aria-label": "fps" },
+      { disabled: running, onchange: (e) => { s.options.fps = Number(e.target.value); drawRun(); drawTimeline(); drawZoom(); }, "aria-label": "fps" },
       RUN_FPS.map((v) => h("option", { value: v, selected: v === s.options.fps }, `${v} fps`)),
     );
     const grace = h("input", {
@@ -532,6 +640,11 @@ export function createEvalPanel(controller, h) {
         h("td", {}, sc ? metricText(sc.event_recall) : "TBD"),
         h("td", {}, sc ? metricText(sc.false_alerts_per_hour) : "TBD"),
         h("td", {}, sc ? metricText(sc.first_alert_latency_s.p50, "초") : "TBD"),
+        h(
+          "td",
+          { class: "mono" },
+          sc?.by_label ? Object.entries(sc.by_label).map(([name, v]) => `${name} ${v.hit_segments}/${v.segments}`).join(", ") : "-",
+        ),
         h("td", {}, `${r.alerts.length}${sc ? ` (오경고 ${sc.false_alerts.length})` : ""}`),
         h(
           "td",
@@ -567,7 +680,7 @@ export function createEvalPanel(controller, h) {
         ? h(
             "table",
             {},
-            h("thead", {}, h("tr", {}, ["완료 시각", "미션", "모델", "fps", "놓침 없음 비율", "시간당 오경고", "첫 경고 지연", "경고", ""].map((x) => h("th", {}, x)))),
+            h("thead", {}, h("tr", {}, ["완료 시각", "미션", "모델", "fps", "놓침 없음 비율", "시간당 오경고", "첫 경고 지연", "이름별 적중", "경고", ""].map((x) => h("th", {}, x)))),
             h("tbody", {}, rows),
           )
         : h("p", { class: "muted" }, "이 영상의 평가 기록이 없습니다."),
@@ -615,6 +728,7 @@ export function createEvalPanel(controller, h) {
   function draw() {
     drawHead();
     drawTimeline();
+    drawZoom();
     drawControls();
     drawSegments();
     drawRun();
@@ -625,12 +739,12 @@ export function createEvalPanel(controller, h) {
 
   let frame = null;
   const tick = () => {
-    movePlayhead();
+    movePlayhead(true);
     frame = video.paused ? null : requestAnimationFrame(tick);
   };
   video.addEventListener("play", () => { drawControls(); if (frame === null) frame = requestAnimationFrame(tick); });
   video.addEventListener("pause", drawControls);
-  video.addEventListener("seeked", () => { movePlayhead(); drawControls(); });
+  video.addEventListener("seeked", () => { if (!s.runner) movePlayhead(true); drawControls(); });
   video.addEventListener("timeupdate", () => {
     const clock = parts.controls.querySelector(".mono");
     if (clock) clock.textContent = formatTime(video.currentTime);
@@ -646,6 +760,12 @@ export function createEvalPanel(controller, h) {
       o: markOut,
       arrowleft: () => seek(now() - (event.shiftKey ? 5 : 1)),
       arrowright: () => seek(now() + (event.shiftKey ? 5 : 1)),
+      ",": () => seek(now() - 0.1),
+      ".": () => seek(now() + 0.1),
+      "+": () => zoomBy(2),
+      "=": () => zoomBy(2),
+      "-": () => zoomBy(0.5),
+      "0": () => setView(fullView(durationNow())),
       delete: () => { if (s.editor?.selected != null) act((e) => e.remove(e.selected)); },
       backspace: () => { if (s.editor?.selected != null) act((e) => e.remove(e.selected)); },
     }[key];
