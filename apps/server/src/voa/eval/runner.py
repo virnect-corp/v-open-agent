@@ -7,8 +7,9 @@ gap between frames turns scenarios `unknown` exactly as it would live. Latency i
 it is collected beside the decisions and never feeds back into them.
 
 `unknown_rate` = processed frames after which at least one scenario was `unknown`,
-divided by processed frames. Recall, false alerts per hour and end-to-end latency
-need ground truth or the server path, so they stay `TBD` (AGENTS rule 10).
+divided by processed frames. Recall and false alerts per hour are scored against a
+`voa.labels/1` ground truth when one is given (ADR-0013); without it they stay `TBD`,
+as does end-to-end latency, which needs the server path (AGENTS rule 10).
 """
 
 import os
@@ -22,6 +23,7 @@ from voa.contracts.observation import Observation
 from voa.engine.engine import DecisionEngine
 from voa.engine.ports import FixedEpochClock, SequentialIdFactory
 from voa.engine.profile import PolicyProfile
+from voa.eval.labels import AlertAt, Labels, score
 from voa.providers.rtdetr import Frame, RtDetrProvider
 from voa.replay.runner import percentile
 
@@ -43,9 +45,20 @@ class EvalReport:
     metrics: dict[str, object]
     measurements: dict[str, object]
     limitations: list[str] = field(default_factory=list)
+    ground_truth: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class GroundTruth:
+    """What to score alerts against (ADR-0013 §5)."""
+
+    labels: Labels
+    targets: list[str] | None = None  # None: every alerting scenario and synthesis
+    grace_s: float = 0.0
+    video_verified: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,6 +108,7 @@ def run_eval(
     code_commit: str = TBD,
     tick_ms: int = 100,
     timer: Callable[[], int] = time.perf_counter_ns,
+    ground_truth: GroundTruth | None = None,
 ) -> EvalResult:
     if tick_ms <= 0:
         raise ValueError("tick_ms must be positive")
@@ -106,9 +120,15 @@ def run_eval(
     provider_ns: list[int] = []
     step_ns: list[int] = []
     processed = unknown_frames = observations = 0
+    alerts: list[AlertAt] = []
+
+    def keep(new: list[RiskDecision], now_ns: int) -> None:
+        decisions.extend(new)
+        alerts.extend(AlertAt(now_ns / 1e9, d.scenario_id) for d in new if d.alert is not None)
+
     for frame in frames:
         while next_tick < frame.capture_ts_monotonic_ns:
-            decisions += engine.tick(next_tick)
+            keep(engine.tick(next_tick), next_tick)
             next_tick += tick_ns
         started = timer()
         drafts = provider.process(frame)
@@ -127,11 +147,43 @@ def run_eval(
             started = timer()
             result = engine.step(observation, now)
             step_ns.append(timer() - started)
-            decisions += result.decisions
+            keep(result.decisions, now)
         processed += 1
         unknown_frames += any(state == "unknown" for state in engine.states().values())
 
     total = len(frames) if isinstance(frames, Sized) else processed
+    metrics: dict[str, object] = {
+        "event_recall": TBD,
+        "false_alerts_per_hour": TBD,
+        "e2e_p95_ms": TBD,
+        "unknown_rate": round(unknown_frames / processed, 4) if processed else TBD,
+        "unsupported_claim_rate": TBD,
+    }
+    limitations = [
+        "CPU only: Docker Linux arm64 without GPU (ADR-0007)",
+        "no ground truth: event_recall and false_alerts_per_hour not measured",
+        "no server path: e2e latency not measured",
+    ]
+    truth: dict[str, object] | None = None
+    if ground_truth is not None:
+        frame_fps = fps if fps is not None else getattr(frames, "fps", None)
+        scored = score(
+            ground_truth.labels, alerts, targets=ground_truth.targets, grace_s=ground_truth.grace_s
+        )
+        metrics["event_recall"] = scored["event_recall"]
+        metrics["false_alerts_per_hour"] = scored["false_alerts_per_hour"]
+        metrics["first_alert_latency_s"] = scored["first_alert_latency_s"]
+        video = ground_truth.labels.video
+        truth = {
+            "video_sha256": video.sha256,
+            "video_duration_s": video.duration_s,
+            "video_verified": ground_truth.video_verified,
+            "time_resolution_s": round(1 / frame_fps, 4) if frame_fps else TBD,
+            **scored,
+        }
+        limitations[1] = "ground truth: event ranges labelled by a person (ADR-0013)"
+        if not ground_truth.video_verified:
+            limitations.append("video not verified: labels and frames may not be the same video")
     skipped = getattr(frames, "skipped", 0)
     report = EvalReport(
         run_id=run_id,
@@ -146,13 +198,7 @@ def run_eval(
             "frames": total,
             "fps": fps if fps is not None else getattr(frames, "fps", TBD),
         },
-        metrics={
-            "event_recall": TBD,
-            "false_alerts_per_hour": TBD,
-            "e2e_p95_ms": TBD,
-            "unknown_rate": round(unknown_frames / processed, 4) if processed else TBD,
-            "unsupported_claim_rate": TBD,
-        },
+        metrics=metrics,
         measurements={
             "provider_ms": _ms(provider_ns),
             "step_us": _us(step_ns),
@@ -161,10 +207,7 @@ def run_eval(
             "decisions": len(decisions),
             "alerts": sum(1 for decision in decisions if decision.alert is not None),
         },
-        limitations=[
-            "CPU only: Docker Linux arm64 without GPU (ADR-0007)",
-            "no ground truth: event_recall and false_alerts_per_hour not measured",
-            "no server path: e2e latency not measured",
-        ],
+        limitations=limitations,
+        ground_truth=truth,
     )
     return EvalResult(decisions, report)
