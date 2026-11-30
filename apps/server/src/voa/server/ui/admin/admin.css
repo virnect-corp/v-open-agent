@@ -112,3 +112,13 @@ tr.selected td { background: color-mix(in srgb, var(--accent) 10%, transparent);
 .eval-mark.unscored { background: var(--accent); }
 .eval-lane-done { position: absolute; top: 0; bottom: 0; left: 0; background: color-mix(in srgb, var(--accent) 10%, transparent); pointer-events: none; }
 progress { width: 10rem; }
+/* TASK-34C: names, ignore, zoom */
+.eval-track { overflow: hidden; }
+.eval-playhead { top: 0; bottom: 0; }
+.eval-seg.ignore { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--muted) 25%, transparent) 0 6px, transparent 6px 12px); border-color: var(--muted); }
+.eval-seg.ignore .eval-handle { background: var(--muted); }
+.eval-lane-seg.ignore { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--muted) 30%, transparent) 0 4px, transparent 4px 8px); }
+.eval-frame-mark { position: absolute; bottom: 0; height: 9px; width: 1px; background: var(--muted); pointer-events: none; }
+.eval-zoom { align-items: center; margin: -0.6rem 0 0.8rem; gap: 0.5rem; }
+.eval-pan { flex: 1 1 12rem; min-width: 8rem; }
+label.inline { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.9rem; }

@@ -262,3 +262,55 @@ def test_cli_without_labels_keeps_tbd(tmp_path: Path) -> None:
     code, report = cli(tmp_path, folder)
     assert code == 0 and report is not None
     assert report["metrics"]["event_recall"] == TBD and report["ground_truth"] is None
+
+
+# --- TASK-34C: names and ignore ---
+
+
+def named(spans: list[tuple[float, float, str]], duration_s: float = 3600.0) -> Any:
+    data = labels_dict([], duration_s)
+    data["segments"] = [{"start_s": a, "end_s": b, "label": n} for a, b, n in spans]
+    return parse_labels(data)
+
+
+def test_recall_and_latency_per_label() -> None:
+    labels = named([(10, 20, "fire_far"), (30, 40, "fire_far"), (50, 60, "fire_near")])
+    result = score(labels, alerts(15, 52))
+    assert result["by_label"] == {
+        "fire_far": {
+            "segments": 2,
+            "hit_segments": 1,
+            "event_recall": 0.5,
+            "first_alert_latency_s": {"n": 1, "p50": 5.0, "max": 5.0},
+        },
+        "fire_near": {
+            "segments": 1,
+            "hit_segments": 1,
+            "event_recall": 1.0,
+            "first_alert_latency_s": {"n": 1, "p50": 2.0, "max": 2.0},
+        },
+    }
+    assert result["event_recall"] == round(2 / 3, 4)
+
+
+def test_ignore_ranges_are_neither_events_nor_false_alerts() -> None:
+    labels = named([(10, 20, "fire"), (100, 200, "ignore")], duration_s=3700)
+    result = score(labels, alerts(12, 150, 300))
+    assert result["segments"] == 1 and result["event_recall"] == 1.0
+    assert result["ignored_alerts"] == 1
+    assert result["false_alerts"] == [{"t_s": 300, "scenario_id": "fire_in_view"}]
+    assert result["ignore_s"] == 100 and result["non_event_s"] == 3700 - 10 - 100
+    assert result["false_alerts_per_hour"] == round(1 / (3590 / 3600), 3)
+    assert set(result["by_label"]) == {"fire"}  # type: ignore[call-overload]
+
+
+def test_a_grace_tail_wins_over_an_ignore_range_after_the_event() -> None:
+    labels = named([(10, 20, "fire"), (20, 30, "ignore")])
+    result = score(labels, alerts(21), grace_s=2)
+    assert result["hit_segments"] == 1 and result["ignored_alerts"] == 0
+
+
+def test_only_ignore_ranges_leave_recall_unmeasured() -> None:
+    result = score(named([(0, 100, "ignore")], duration_s=100), alerts(50))
+    assert result["event_recall"] == TBD and result["false_alerts_per_hour"] == TBD
+    assert result["ignored_alerts"] == 1

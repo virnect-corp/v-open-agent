@@ -283,3 +283,55 @@ test("alert marks are hit, false or unscored", () => {
   assert.equal(metricText("TBD"), "TBD");
   assert.equal(metricText(0.5, "/시간"), "0.5/시간");
 });
+
+// --- TASK-34C: names, ignore, zoom ---
+
+import {
+  IGNORE_LABEL,
+  followView,
+  frameMarks,
+  fullView,
+  panView,
+  viewPercent,
+  viewTime,
+  zoomLevel,
+  zoomView,
+} from "../../src/voa/server/ui/admin/evalcore.js";
+
+test("O uses the chosen name; ignore ranges are not event time", () => {
+  const editor = new LabelEditor(VIDEO);
+  editor.markIn(1); editor.markOut(4, "fire_far");
+  editor.markIn(10); editor.markOut(12, IGNORE_LABEL);
+  editor.markIn(20); assert.equal(editor.markOut(21, "불"), "bad_label");
+  assert.deepEqual(editor.segments.map((s) => s.label), ["fire_far", "ignore"]);
+  assert.equal(editor.eventSeconds, 3);
+  assert.equal(editor.ignoreSeconds, 2);
+});
+
+test("zooming keeps the point under the cursor and stays inside the video", () => {
+  const full = fullView(60);
+  const zoomed = zoomView(full, 4, 30, 60);
+  assert.deepEqual(zoomed, { start: 22.5, end: 37.5 });
+  assert.equal(viewPercent(30, zoomed), 50);
+  assert.equal(zoomLevel(zoomed, 60), 4);
+  assert.deepEqual(zoomView(full, 4, 0, 60), { start: 0, end: 15 });
+  assert.deepEqual(zoomView(full, 4, 60, 60), { start: 45, end: 60 });
+  assert.deepEqual(zoomView(full, 1000, 10, 60).end - zoomView(full, 1000, 10, 60).start, 1); // at least 1 s
+  assert.deepEqual(zoomView(zoomed, 0.01, 30, 60), full); // zooming out stops at the whole video
+  assert.equal(viewTime(150, 100, 200, zoomed), 26.25);
+});
+
+test("panning and following the playhead", () => {
+  const view = { start: 10, end: 20 };
+  assert.deepEqual(panView(view, 55, 60), { start: 50, end: 60 });
+  assert.deepEqual(panView(view, -5, 60), { start: 0, end: 10 });
+  assert.equal(followView(view, 15, 60), view);
+  assert.deepEqual(followView(view, 21, 60), { start: 20, end: 30 });
+  assert.deepEqual(followView(view, 2, 60), { start: 1, end: 11 });
+});
+
+test("evaluation frame marks show where frames are taken, only when readable", () => {
+  assert.deepEqual(frameMarks({ start: 1, end: 2 }, 3, 60), [1, 1.333, 1.667, 2]);
+  assert.deepEqual(frameMarks({ start: 59, end: 60 }, 2, 60), [59, 59.5]); // never past the last frame
+  assert.deepEqual(frameMarks(fullView(3600), 5, 3600), []); // too many to draw
+});

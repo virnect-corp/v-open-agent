@@ -8,6 +8,12 @@ export const LABELS_FORMAT = "voa.labels/1";
 export const MAX_VIDEO_BYTES = 2 * 1024 ** 3; // ADR-0013 draft limit, checked in TASK-34A
 export const MIN_SEGMENT_S = 0.1;
 export const DEFAULT_LABEL = "fire";
+export const IGNORE_LABEL = "ignore"; // unclear to a person: left out of scoring (TASK-34C)
+export const LABEL_SUGGESTIONS = ["fire", "fire_far", "fire_near", "smoke", IGNORE_LABEL];
+
+export function isLabel(name) {
+  return typeof name === "string" && LABEL_RE.test(name);
+}
 const LABEL_RE = /^[A-Za-z0-9_-]+$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -178,11 +184,11 @@ export class LabelEditor {
   }
 
   /** O: close the range opened by markIn; a mark before the start swaps the two. */
-  markOut(t) {
+  markOut(t, label = DEFAULT_LABEL) {
     if (this.pendingStart === null) return "no_start";
     const end = this._clamp(t);
     const [a, b] = end < this.pendingStart ? [end, this.pendingStart] : [this.pendingStart, end];
-    const error = this.add(a, b);
+    const error = this.add(a, b, label);
     if (error === null) this.pendingStart = null;
     return error;
   }
@@ -280,8 +286,13 @@ export class LabelEditor {
     return null;
   }
 
+  /** Seconds of event ranges; `ignore` ranges are not events (TASK-34C). */
   get eventSeconds() {
-    return round3(this.segments.reduce((sum, s) => sum + (s.end_s - s.start_s), 0));
+    return round3(this.segments.filter((s) => s.label !== IGNORE_LABEL).reduce((sum, s) => sum + (s.end_s - s.start_s), 0));
+  }
+
+  get ignoreSeconds() {
+    return round3(this.segments.filter((s) => s.label === IGNORE_LABEL).reduce((sum, s) => sum + (s.end_s - s.start_s), 0));
   }
 }
 
@@ -434,4 +445,63 @@ export function alertMarks(result) {
 export function metricText(value, unit = "") {
   if (value === null || value === undefined || value === "TBD") return "TBD";
   return `${value}${unit}`;
+}
+
+// --- timeline zoom (TASK-34C): the visible part of the video, [start, end] seconds ---
+
+export const MIN_VIEW_S = 1;
+
+export function fullView(duration) {
+  return { start: 0, end: Math.max(duration, 0) };
+}
+
+function fit(start, span, duration) {
+  const width = Math.min(Math.max(span, Math.min(MIN_VIEW_S, duration)), duration);
+  const left = Math.min(Math.max(start, 0), Math.max(duration - width, 0));
+  return { start: round3(left), end: round3(left + width) };
+}
+
+/** Zoom by `factor` (> 1 zooms in) keeping time `center` at the same place on screen. */
+export function zoomView(view, factor, center, duration) {
+  const span = view.end - view.start;
+  const next = span / factor;
+  const ratio = span > 0 ? (center - view.start) / span : 0.5;
+  return fit(center - ratio * next, next, duration);
+}
+
+export function panView(view, start, duration) {
+  return fit(start, view.end - view.start, duration);
+}
+
+/** Keep time t on screen: page forward or back when it leaves the view. */
+export function followView(view, t, duration) {
+  const span = view.end - view.start;
+  if (t >= view.start && t <= view.end) return view;
+  return fit(t - span * 0.1, span, duration);
+}
+
+export function viewPercent(t, view) {
+  const span = view.end - view.start;
+  return span > 0 ? ((t - view.start) / span) * 100 : 0;
+}
+
+export function viewTime(x, left, width, view) {
+  if (!(width > 0)) return view.start;
+  const ratio = Math.min(Math.max((x - left) / width, 0), 1);
+  return round3(view.start + ratio * (view.end - view.start));
+}
+
+export function zoomLevel(view, duration) {
+  const span = view.end - view.start;
+  return span > 0 ? duration / span : 1;
+}
+
+/** Times of the frames an evaluation at `fps` takes inside the view; none when too dense. */
+export function frameMarks(view, fps, duration, maxMarks = 300) {
+  const first = Math.ceil(view.start * fps - 1e-9);
+  const last = Math.min(Math.floor(view.end * fps + 1e-9), frameCount(duration, fps) - 1);
+  if (last - first + 1 > maxMarks || last < first) return [];
+  const marks = [];
+  for (let k = first; k <= last; k++) marks.push(round3(k / fps));
+  return marks;
 }
