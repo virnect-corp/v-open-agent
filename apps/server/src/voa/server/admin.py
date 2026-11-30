@@ -9,6 +9,7 @@ outcome only: request bodies and tokens are never recorded (SPEC 8.1).
 
 import asyncio
 import contextlib
+import json
 import sqlite3
 import time
 from typing import TYPE_CHECKING, Any, Literal
@@ -22,6 +23,7 @@ from voa.config.model_registry import check_profile_models, load_manifests
 from voa.contracts.messages import HudStyle
 from voa.contracts.observation import DetectionPayload
 from voa.engine.profile import ProfileError
+from voa.eval.labels import LabelsError, parse_labels
 from voa.providers.rtdetr import DEFAULT_SCORE_FLOOR, Frame
 from voa.server.frames import MAX_SIDE, jpeg_size
 from voa.server.hud import AdminSettings, SettingsStore
@@ -496,6 +498,87 @@ def register_admin_routes(app: FastAPI) -> None:
                 "provider_ms": round(provider_ms, 1),
             }
         )
+
+    # --- evaluation ground truth (TASK-34A, ADR-0013): metadata only, never the video ---
+
+    def labels_summary(row: dict[str, Any]) -> dict[str, object]:
+        labels = json.loads(str(row["labels_json"]))
+        return {
+            "sha256": row["video_sha256"],
+            "name": row["video_name"],
+            "duration_s": labels["video"]["duration_s"],
+            "segments": row["segments"],
+            "updated_at_utc": row["updated_at_utc"],
+        }
+
+    def sha_ok(sha256: str) -> bool:
+        return len(sha256) == 64 and all(c in "0123456789abcdef" for c in sha256)
+
+    @app.get("/v1/admin/eval/labels")
+    async def list_labels(request: Request) -> JSONResponse:
+        runtime = runtime_of(request)
+        denied = _admin_guard(runtime, request)
+        if denied is not None:
+            return denied
+        assert runtime.store is not None
+        return JSONResponse(
+            {"labels": [labels_summary(r) for r in runtime.store.list_eval_labels()]}
+        )
+
+    @app.get("/v1/admin/eval/labels/{sha256}")
+    async def get_labels(request: Request, sha256: str) -> JSONResponse:
+        runtime = runtime_of(request)
+        denied = _admin_guard(runtime, request)
+        if denied is not None:
+            return denied
+        assert runtime.store is not None
+        row = runtime.store.get_eval_labels(sha256) if sha_ok(sha256) else None
+        if row is None:
+            return _error(404, "labels_not_found")
+        return JSONResponse(
+            {"labels": json.loads(str(row["labels_json"])), "updated_at_utc": row["updated_at_utc"]}
+        )
+
+    @app.put("/v1/admin/eval/labels/{sha256}")
+    async def put_labels(request: Request, sha256: str) -> JSONResponse:
+        runtime = runtime_of(request)
+        denied = _admin_guard(runtime, request)
+        if denied is not None:
+            return denied
+        assert runtime.store is not None
+        target = sha256 if sha_ok(sha256) else "invalid"
+        try:
+            labels = parse_labels(await request.json())
+        except (ValueError, LabelsError):  # bad JSON or a rule broken (code only, ADR-0013 §3)
+            record(runtime, "eval_labels_save", target, "labels_invalid")
+            return _error(400, "labels_invalid")
+        if labels.video.sha256 != sha256:
+            record(runtime, "eval_labels_save", target, "sha256_mismatch")
+            return _error(400, "sha256_mismatch")
+        now = runtime.clock.at(runtime.mono_ns())
+        runtime.store.save_eval_labels(
+            video_sha256=sha256,
+            video_name=labels.video.name,
+            segments=len(labels.segments),
+            labels_json=labels.model_dump_json(),
+            updated_at_utc=now,
+        )
+        record(runtime, "eval_labels_save", sha256, "ok")
+        row = runtime.store.get_eval_labels(sha256)
+        assert row is not None
+        return JSONResponse(labels_summary(row))
+
+    @app.delete("/v1/admin/eval/labels/{sha256}")
+    async def delete_labels(request: Request, sha256: str) -> JSONResponse:
+        runtime = runtime_of(request)
+        denied = _admin_guard(runtime, request)
+        if denied is not None:
+            return denied
+        assert runtime.store is not None
+        if not sha_ok(sha256) or not runtime.store.delete_eval_labels(sha256):
+            return _error(404, "labels_not_found")
+        record(runtime, "eval_labels_delete", sha256, "ok")
+        return JSONResponse({"deleted": sha256})
 
     @app.get("/v1/admin/changes")
     async def list_changes(request: Request) -> JSONResponse:

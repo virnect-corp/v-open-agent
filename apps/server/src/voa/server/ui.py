@@ -16,6 +16,8 @@ ADMIN_FILES = {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "core.js": "text/javascript; charset=utf-8",
+    "eval.js": "text/javascript; charset=utf-8",
+    "evalcore.js": "text/javascript; charset=utf-8",
     "admin.css": "text/css; charset=utf-8",
 }
 SIM_FILES = {

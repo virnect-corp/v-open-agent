@@ -80,3 +80,26 @@ fieldset.rule { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 0
 details { margin: 1rem 0; }
 .styles li { margin-bottom: 0.3rem; }
 .result { margin-top: 0.6rem; }
+
+/* --- 평가: 정답 구간 (TASK-34A) --- */
+.hidden { display: none; }
+.eval-info { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.6rem; }
+.eval-video-box { background: #000; border-radius: 8px; overflow: hidden; margin: 0.4rem 0 0.8rem; }
+.eval-video { display: block; width: 100%; max-height: 52vh; background: #000; }
+.eval-timeline { margin: 0.4rem 0 1.4rem; user-select: none; }
+.eval-track { position: relative; height: 46px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; touch-action: none; }
+.eval-seg { position: absolute; top: 4px; bottom: 4px; background: color-mix(in srgb, var(--err-text) 30%, transparent); border: 1px solid var(--err-text); border-radius: 4px; overflow: hidden; }
+.eval-seg.selected { background: color-mix(in srgb, var(--err-text) 50%, transparent); outline: 2px solid var(--accent); }
+.eval-seg-label { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 0.75rem; color: var(--text); white-space: nowrap; pointer-events: none; }
+.eval-handle { position: absolute; top: 0; bottom: 0; width: 10px; background: var(--err-text); cursor: ew-resize; }
+.eval-handle.start { left: 0; }
+.eval-handle.end { right: 0; }
+.eval-pending { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed var(--warn); pointer-events: none; }
+.eval-playhead { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+.eval-ticks { position: relative; height: 1.2rem; font-size: 0.75rem; color: var(--muted); }
+.eval-ticks span { position: absolute; transform: translateX(-50%); }
+.eval-ticks span:first-child { transform: none; }
+.eval-ticks span:last-child { transform: translateX(-100%); }
+.eval-controls { align-items: center; margin-bottom: 0.6rem; }
+.eval-actions { margin: 0.8rem 0 0.4rem; }
+tr.selected td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
