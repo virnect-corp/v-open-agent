@@ -53,6 +53,7 @@ from voa.server.auth import (
     authenticate_device,
 )
 from voa.server.devices import DeviceConfig, load_devices
+from voa.server.evaluation import EVAL_IDLE_S, EvalRun, register_eval_routes
 from voa.server.frames import FrameState, register_frame_routes
 from voa.server.hud import (
     ATTENTION_DEFAULT,
@@ -150,6 +151,7 @@ class ServerRuntime:
     tick_tasks: dict[str, "asyncio.Task[None]"] = field(default_factory=dict)
     input_tasks: dict[str, "asyncio.Task[None]"] = field(default_factory=dict)
     background: list["asyncio.Task[None]"] = field(default_factory=list)
+    eval_run: "EvalRun | None" = None  # TASK-34B: one web evaluation, holding one slot
 
     @classmethod
     def build(
@@ -316,10 +318,24 @@ class ServerRuntime:
     def mission_users(self, mission_id: str) -> int:
         return sum(1 for m in self.session_missions.values() if m.info.mission_id == mission_id)
 
+    def occupied(self) -> int:
+        """Device sessions plus a running web evaluation (ADR-0013 §6)."""
+        return self.sessions.count() + (1 if self.eval_run is not None else 0)
+
+    def expire_eval(self, now_mono_ns: int) -> None:
+        """Drop an evaluation whose page stopped sending frames; it leaves no record."""
+        run = self.eval_run
+        if (
+            run is not None
+            and not run.busy
+            and now_mono_ns - run.last_active_ns >= EVAL_IDLE_S * 1_000_000_000
+        ):
+            self.eval_run = None
+
     def capacity_body(self) -> dict[str, object]:
         return {
             "code": "capacity_exceeded",
-            "active": self.sessions.count(),
+            "active": self.occupied(),
             "max": self.settings.max_sessions,
             "retry_after_s": CAPACITY_RETRY_AFTER_S,
         }
@@ -530,7 +546,8 @@ def create_app(
         if runtime.not_ready_code() is not None:
             return _error(503, "not_ready")
         runtime.sweep_sessions(runtime.mono_ns())  # free idle slots before counting (TASK-47)
-        if runtime.sessions.count() >= runtime.settings.max_sessions:  # ADR-0010
+        runtime.expire_eval(runtime.mono_ns())
+        if runtime.occupied() >= runtime.settings.max_sessions:  # ADR-0010, ADR-0013 §6
             return JSONResponse(
                 runtime.capacity_body(),
                 status_code=503,
@@ -824,6 +841,7 @@ def create_app(
         return JSONResponse(
             {
                 "sessions": runtime.sessions.count(),
+                "evaluation": runtime.eval_run is not None,
                 "max_sessions": runtime.settings.max_sessions,
                 "inferences_last_minute": runtime.models.per_minute(now),
                 "session_details": sessions,
@@ -863,6 +881,7 @@ def create_app(
     register_stream_routes(app)
     register_frame_routes(app)
     register_admin_routes(app)
+    register_eval_routes(app)
     register_ui_routes(app)
     return app
 
