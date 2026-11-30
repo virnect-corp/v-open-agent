@@ -351,6 +351,19 @@ enum class ReasonCode {
 
     @SerialName("fresh_evidence_returned")
     FRESH_EVIDENCE_RETURNED,
+
+    // ADR-0012 synthesis
+    @SerialName("synthesis_condition_met")
+    SYNTHESIS_CONDITION_MET,
+
+    @SerialName("synthesis_sustained")
+    SYNTHESIS_SUSTAINED,
+
+    @SerialName("synthesis_condition_cleared")
+    SYNTHESIS_CONDITION_CLEARED,
+
+    @SerialName("synthesis_input_unknown")
+    SYNTHESIS_INPUT_UNKNOWN,
 }
 
 @Serializable

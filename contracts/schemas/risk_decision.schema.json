@@ -146,7 +146,11 @@
           "quality_blocked",
           "track_lost",
           "sensor_down",
-          "fresh_evidence_returned"
+          "fresh_evidence_returned",
+          "synthesis_condition_met",
+          "synthesis_sustained",
+          "synthesis_condition_cleared",
+          "synthesis_input_unknown"
         ],
         "type": "string"
       },
@@ -195,6 +199,24 @@
       ],
       "default": null,
       "title": "Severity"
+    },
+    "source_risk_event_ids": {
+      "anyOf": [
+        {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Risk Event Ids"
     },
     "state": {
       "enum": [

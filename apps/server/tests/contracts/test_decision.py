@@ -64,24 +64,21 @@ def test_non_warning_decision_without_alert_is_valid() -> None:
     assert decision.evidence_ids == []
 
 
-@pytest.mark.parametrize(
-    ("state", "alert"),
-    [
-        ("warning", None),
-        (
-            "candidate",
-            {
-                "alert_id": "alert_0001",
-                "text": "전방 통로에 장애물이 보입니다.",
-                "text_kind": "approved_template",
-                "delivery_state": "queued",
-            },
-        ),
-    ],
-)
-def test_validator_1_warning_if_and_only_if_alert(state: str, alert: dict[str, Any] | None) -> None:
+def test_validator_1_an_alert_requires_warning() -> None:
+    alert = {
+        "alert_id": "alert_0001",
+        "text": "전방 통로에 장애물이 보입니다.",
+        "text_kind": "approved_template",
+        "delivery_state": "queued",
+    }
     with pytest.raises(ValidationError):
-        RiskDecision.model_validate(decision_dict(state=state, alert=alert))
+        RiskDecision.model_validate(decision_dict(state="candidate", alert=alert))
+
+
+def test_validator_1_a_warning_may_be_silent() -> None:
+    """ADR-0012: a scenario with `alert: false` reaches warning without an alert."""
+    silent = RiskDecision.model_validate(decision_dict(state="warning", alert=None))
+    assert silent.state == "warning" and silent.alert is None
 
 
 @pytest.mark.parametrize(

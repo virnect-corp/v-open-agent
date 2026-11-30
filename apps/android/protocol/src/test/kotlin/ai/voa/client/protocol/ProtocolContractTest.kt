@@ -330,8 +330,8 @@ class ProtocolContractTest {
 
     @Test
     fun `risk decision invariants 1 to 4 are strictly enforced`() {
-        // 검증기 1 위반: warning인데 alert 없음
-        val warningWithoutAlert = """
+        // 검증기 1: alert는 warning에만. 경고 없는 warning은 허용(alert: false 감시, ADR-0012)
+        val silentWarning = """
             {
               "schema_version": "0.1.0",
               "risk_event_id": "risk_01",
@@ -346,8 +346,24 @@ class ProtocolContractTest {
               "decided_at_utc": "2026-11-09T03:15:00Z"
             }
         """.trimIndent()
+        assertEquals(null, ProtocolContract.decodeRiskDecision(silentWarning).alert)
+        val alertWithoutWarning = """
+            {
+              "schema_version": "0.1.0",
+              "risk_event_id": "risk_01",
+              "session_id": "sess_01",
+              "device_id": "dev_01",
+              "scenario_id": "visible_obstacle_in_corridor",
+              "policy_version": "indoor_research_v0@1",
+              "state": "candidate",
+              "evidence_ids": ["obs_01"],
+              "reason_codes": ["condition_observed"],
+              "decided_at_utc": "2026-11-09T03:15:00Z",
+              "alert": {"alert_id": "alert_01", "text": "경고", "text_kind": "approved_template", "delivery_state": "queued"}
+            }
+        """.trimIndent()
         assertFailsWith<ProtocolParseException> {
-            ProtocolContract.decodeRiskDecision(warningWithoutAlert)
+            ProtocolContract.decodeRiskDecision(alertWithoutWarning)
         }
 
         // 검증기 2 위반: warning인데 evidence_ids 빈 리스트

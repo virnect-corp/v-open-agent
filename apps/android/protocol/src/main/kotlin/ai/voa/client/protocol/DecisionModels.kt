@@ -55,6 +55,9 @@ data class RiskDecision(
     @SerialName("decided_at_utc")
     val decidedAtUtc: String,
     val alert: Alert? = null,
+    // ADR-0012: the scenario decisions a synthesis decision came from
+    @SerialName("source_risk_event_ids")
+    val sourceRiskEventIds: List<String>? = null,
     @SerialName("fixture_note")
     val fixtureNote: String? = null,
 ) {
@@ -73,14 +76,15 @@ data class RiskDecision(
         evidenceIds.forEach { ProtocolValidation.requireValidId(it, "evidence_ids") }
         ProtocolValidation.requireUtcTimestamp(decidedAtUtc, "decided_at_utc")
 
-        // 검증기 1: state == warning <=> alert != null
+        // 검증기 1: alert != null => state == warning. 경고 없는 warning은 허용(alert: false 감시, ADR-0012)
         val isWarning = state == RiskState.WARNING
-        if (isWarning != (alert != null)) {
+        if (alert != null && !isWarning) {
             throw ProtocolParseException(
                 errorCode = ProtocolParseException.CODE_REJECTED_SCHEMA,
-                reason = "state is warning if and only if alert is present",
+                reason = "an alert requires state warning",
             )
         }
+        sourceRiskEventIds?.forEach { ProtocolValidation.requireValidId(it, "source_risk_event_ids") }
         // 검증기 2: state == warning => severity != null && evidence_ids.size >= 1
         if (isWarning && (severity == null || evidenceIds.isEmpty())) {
             throw ProtocolParseException(

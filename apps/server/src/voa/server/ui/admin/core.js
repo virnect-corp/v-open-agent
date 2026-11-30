@@ -167,6 +167,7 @@ export function setScenario(editor, index, key, value) {
   else if (key === "labels") scenario.labels = splitList(value);
   else if (key === "roi") scenario.roi = splitList(value).map(Number);
   else if (["id", "severity", "warning_text"].includes(key)) scenario[key] = value;
+  else if (key === "alert") scenario.alert = Boolean(value); // ADR-0012: false = a synthesis alerts
   else throw new Error(`unknown scenario field ${key}`);
   editor.dirty = true;
 }

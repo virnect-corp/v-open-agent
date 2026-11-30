@@ -19,6 +19,11 @@ ReasonCode = Literal[
     "track_lost",
     "sensor_down",
     "fresh_evidence_returned",
+    # ADR-0012 synthesis (second layer over scenario states)
+    "synthesis_condition_met",
+    "synthesis_sustained",
+    "synthesis_condition_cleared",
+    "synthesis_input_unknown",
 ]
 
 
@@ -47,13 +52,16 @@ class RiskDecision(BaseModel):
     model_versions: dict[str, str] = Field(default_factory=dict)
     decided_at_utc: UtcDatetime
     alert: Alert | None = None
+    # ADR-0012: the scenario decisions a synthesis decision came from
+    source_risk_event_ids: list[Id] | None = None
     fixture_note: str | None = None
 
     @model_validator(mode="after")
     def _decision_invariants(self) -> "RiskDecision":
         is_warning = self.state == "warning"
-        if is_warning != (self.alert is not None):
-            raise ValueError("state is warning if and only if alert is present")
+        # an alert only with warning; a warning may be silent (scenario alert: false, ADR-0012)
+        if self.alert is not None and not is_warning:
+            raise ValueError("an alert requires state warning")
         if is_warning and (self.severity is None or not self.evidence_ids):
             raise ValueError("warning requires severity and at least one evidence id")
         if self.alert is not None and self.alert.delivery_state != "queued":

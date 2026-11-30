@@ -58,6 +58,10 @@ class SessionStream:
     connected: bool = field(default=False)
     presenter: Presenter | None = None
 
+    @property
+    def _synthesis_ids(self) -> set[str]:
+        return {synthesis.id for synthesis in self.profile.syntheses}
+
     def _presentation(
         self, kind: Literal["alert", "notice"], scenario_id: str, text: str
     ) -> Presentation | None:
@@ -263,7 +267,9 @@ class SessionStream:
             if self.store is not None:
                 self.store.save_decision(decision)
             messages.append(DecisionMessage(decision=decision))
-            if self.notices.should_notify(decision):
+            synthesis = decision.scenario_id in self._synthesis_ids
+            # ADR-0012 §5: notices stay per scenario; a synthesis going unknown adds none
+            if not synthesis and self.notices.should_notify(decision):
                 messages.append(
                     NoticeMessage(
                         notice_id=self.ids.new("notice"),

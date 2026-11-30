@@ -60,6 +60,14 @@ class C2ExamplesTest {
         assertEquals("degraded_default", assertIs<NoticeMessage>(byType["notice"]).presentation?.styleId)
         assertEquals(RiskState.WARNING, assertIs<FrameResultMessage>(byType["frame_result"]).states["fire_in_view"])
         assertTrue(messages.any { (_, m) -> m is ErrorMessage && m.retryAfterS == 30 })
+        // ADR-0012: a silent scenario warning (no alert) and a synthesis warning with its sources
+        val decisions = messages.mapNotNull { (_, m) -> (m as? DecisionMessage)?.decision }
+        val silent = decisions.single { it.scenarioId == "fire_in_view" }
+        assertEquals(RiskState.WARNING, silent.state)
+        assertNull(silent.alert)
+        val synthesis = decisions.single { it.scenarioId == "fire_suspected" }
+        assertEquals(listOf("risk_fire", "risk_smoke"), synthesis.sourceRiskEventIds)
+        assertEquals(ReasonCode.SYNTHESIS_CONDITION_MET, synthesis.reasonCodes.single())
     }
 
     @Test
