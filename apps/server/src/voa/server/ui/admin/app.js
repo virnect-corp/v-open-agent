@@ -14,6 +14,7 @@ import {
   setScenario,
   setSetting,
 } from "./core.js";
+import { createEvalPanel } from "./eval.js";
 
 const TAB_NAMES = {
   missions: "미션",
@@ -21,6 +22,7 @@ const TAB_NAMES = {
   models: "모델 배치",
   settings: "프레임 간격과 HUD",
   capacity: "용량",
+  eval: "평가",
   changes: "변경 기록",
 };
 const STATUS_NAMES = { draft: "편집 중", published: "게시됨", archived: "보관됨" };
@@ -82,7 +84,24 @@ function banner(state) {
   ];
 }
 
+// One panel for the page's life: its <video> must not be rebuilt, or playback stops.
+let evalPanel = null;
+function evalView() {
+  return evalPanel.element;
+}
+
 function render(state) {
+  if (evalPanel === null) {
+    evalPanel = createEvalPanel(controller, h);
+    controller.onEvalTab = () => evalPanel.show();
+  }
+  // On the eval tab only the banner changes; the panel draws itself (TASK-34A).
+  const shown = root.firstElementChild;
+  if (state.screen === "main" && state.tab === "eval" && shown?.dataset.tab === "eval") {
+    shown.querySelector("[data-banner]")?.replaceChildren(...banner(state).filter(Boolean));
+    shown.querySelector(".content")?.setAttribute("aria-busy", state.busy ? "true" : "false");
+    return;
+  }
   const view =
     state.screen === "login" ? loginView(state) : state.screen === "password" ? passwordView(state) : mainView(state);
   root.replaceChildren(view);
@@ -164,11 +183,12 @@ function mainView(state) {
     models: modelsView,
     settings: settingsView,
     capacity: capacityView,
+    eval: evalView,
     changes: changesView,
   };
   return h(
     "div",
-    { class: "shell" },
+    { class: "shell", "data-tab": state.tab },
     h(
       "header",
       { class: "top" },
@@ -178,7 +198,7 @@ function mainView(state) {
       h("button", { class: "link", onclick: () => controller.logout() }, "로그아웃"),
     ),
     nav,
-    h("main", { class: "content", "aria-busy": state.busy ? "true" : "false" }, ...banner(state), views[state.tab](state)),
+    h("main", { class: "content", "aria-busy": state.busy ? "true" : "false" }, h("div", { "data-banner": "" }, ...banner(state)), views[state.tab](state)),
   );
 }
 

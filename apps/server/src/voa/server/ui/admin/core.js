@@ -28,6 +28,9 @@ export const MESSAGES = {
   settings_invalid: "저장된 설정 파일이 손상되었습니다. 저장하면 새 설정으로 바뀝니다.",
   style_not_found: "스타일 연결이 없는 스타일을 가리킵니다.",
   json_invalid: "JSON 형식이 맞지 않습니다.",
+  labels_invalid: "정답 구간 형식이 맞지 않습니다(겹침, 역순, 범위).",
+  sha256_mismatch: "영상 지문이 맞지 않습니다.",
+  labels_not_found: "저장된 정답이 없습니다.",
   network: "서버에 연결할 수 없습니다.",
 };
 
@@ -35,7 +38,7 @@ export function message(code) {
   return MESSAGES[code] ?? `요청이 실패했습니다 (${code}).`;
 }
 
-export const TABS = ["missions", "users", "models", "settings", "capacity", "changes"];
+export const TABS = ["missions", "users", "models", "settings", "capacity", "eval", "changes"];
 
 // --- API client ---
 
@@ -343,6 +346,7 @@ export class AdminController {
         const data = await this.request("GET", "/v1/admin/changes");
         if (data) this.set({ changes: data.changes });
       },
+      eval: async () => this.onEvalTab?.(), // the eval panel loads its own list (TASK-34A)
     };
     await loaders[tab]();
     if (this.state.busy) this.set({ busy: false });

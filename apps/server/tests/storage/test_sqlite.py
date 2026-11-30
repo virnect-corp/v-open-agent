@@ -53,6 +53,7 @@ def test_schema_has_only_spec_tables_columns_and_no_blobs(tmp_path: Path) -> Non
             "admin_changes": (  # ADR-0009: outcome only, no request body or token
                 "id changed_at_utc action target from_version to_version result_code"
             ),
+            "eval_labels": "video_sha256 video_name segments labels_json updated_at_utc",
         }
         tables = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         assert {row[0] for row in tables} == set(expected)

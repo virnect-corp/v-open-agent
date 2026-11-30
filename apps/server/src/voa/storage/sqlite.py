@@ -17,7 +17,9 @@ from voa.contracts.observation import Observation
 
 _Value = str | int | None
 MetadataRow = dict[str, _Value]
-_Table = Literal["sessions", "observations_meta", "decisions", "alerts", "users", "admin_changes"]
+_Table = Literal[
+    "sessions", "observations_meta", "decisions", "alerts", "users", "admin_changes", "eval_labels"
+]
 
 _COLUMNS: dict[_Table, tuple[str, ...]] = {
     "sessions": ("session_id", "device_id", "user_id", "started_at_utc", "ended_at_utc"),
@@ -77,6 +79,15 @@ _COLUMNS: dict[_Table, tuple[str, ...]] = {
         "from_version",
         "to_version",
         "result_code",
+    ),
+    # Evaluation ground truth (ADR-0013): the voa.labels/1 JSON for one video
+    # fingerprint. Metadata only, never the video; removed by an admin, not by retention.
+    "eval_labels": (
+        "video_sha256",
+        "video_name",
+        "segments",
+        "labels_json",
+        "updated_at_utc",
     ),
 }
 
@@ -150,6 +161,13 @@ CREATE TABLE IF NOT EXISTS admin_changes (
     from_version INTEGER,
     to_version INTEGER,
     result_code TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS eval_labels (
+    video_sha256 TEXT PRIMARY KEY NOT NULL,
+    video_name TEXT NOT NULL,
+    segments INTEGER NOT NULL,
+    labels_json TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
 );
 """
 
@@ -296,6 +314,33 @@ class SQLiteStore:
         columns = _COLUMNS["admin_changes"]
         rows = self._connection.execute(
             f"SELECT {', '.join(columns)} FROM admin_changes ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_eval_labels(
+        self,
+        *,
+        video_sha256: str,
+        video_name: str,
+        segments: int,
+        labels_json: str,
+        updated_at_utc: datetime,
+    ) -> None:
+        self._save(
+            "eval_labels",
+            (video_sha256, video_name, segments, labels_json, _utc_text(updated_at_utc)),
+        )
+
+    def get_eval_labels(self, video_sha256: str) -> MetadataRow | None:
+        return self._get("eval_labels", video_sha256)
+
+    def delete_eval_labels(self, video_sha256: str) -> bool:
+        return self._delete("eval_labels", video_sha256)
+
+    def list_eval_labels(self) -> list[MetadataRow]:
+        rows = self._connection.execute(
+            "SELECT video_sha256, video_name, segments, labels_json, updated_at_utc "
+            "FROM eval_labels ORDER BY updated_at_utc DESC, video_sha256"
         ).fetchall()
         return [dict(row) for row in rows]
 
